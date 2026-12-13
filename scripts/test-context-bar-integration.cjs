@@ -456,7 +456,8 @@ async function run({ step, src, load, helper, evidence }) {
           fits: line.scrollWidth <= line.clientWidth + 1,
           labels: inputs.every((input, index) => {
             const key = 'settings.tools.contextBar' + ['Speed', 'Cache', 'Usage'][index];
-            return input.title === t(key) && input.title === input.getAttribute('aria-label')
+            return !input.hasAttribute('title') && input.parentElement.getAttribute('data-context-hint') === t(key)
+              && input.getAttribute('aria-label') === t(key)
               && input.parentElement.innerText.trim() === t(key + 'Short');
           })
         };

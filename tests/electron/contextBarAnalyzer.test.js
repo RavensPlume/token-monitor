@@ -30,7 +30,7 @@ const tokens = (counters = usage) => event('token_count', { info: {
 } });
 
 function fixture(t, records, count = length) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'composition-'));
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'composition-')));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const hit = { file: path.join(dir, 'synthetic.jsonl'), nativeSessionId };
   const analyzer = createContextAnalyzer({ count });

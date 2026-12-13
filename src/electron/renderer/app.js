@@ -13597,11 +13597,12 @@ function contextBarSettings() {
     }
     input.disabled = !!pending || (!tracked && !prefs.enabled) || (!!reminder && !checked(prefs, reminder));
     if (master || shortText) input.setAttribute('aria-label', text);
-    if (shortText) input.title = text;
+    if (shortText) row.setAttribute('data-context-hint', text);
     if (expanded) input.setAttribute('aria-describedby', 'codexContextBarNote');
     if (master && !tracked) {
-      panel.title = t('settings.tools.contextBarTracking');
-      input.setAttribute('aria-description', panel.title);
+      const hint = t('settings.tools.contextBarTracking');
+      panel.setAttribute('data-context-hint', hint);
+      input.setAttribute('aria-description', hint);
     }
     if (master && available) {
       label.type = 'button';
