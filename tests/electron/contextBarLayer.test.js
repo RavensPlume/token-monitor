@@ -78,7 +78,7 @@ test('two windows can jointly cover the entire painted area', () => {
 test('a recording overlay with a hole over the strip and card does not block either surface', () => {
   const { s, layer } = fixture();
   const popup = { x: 100, y: 100, width: 344, height: 376 };
-  s.intersects = (h, left, top, right, bottom) => h !== 33 || (right > 750 && top < 60);
+  s.intersects = (h, left, top, right) => h !== 33 || (right > 750 && top < 60);
   assert.ok(layer.clear(frame, area, [], true));
   assert.ok(layer.clear(frame, area, [], false));
   assert.ok(layer.clear(frame, popup, [], true));
