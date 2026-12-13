@@ -6,7 +6,7 @@ const { readSessionDetail } = require('../../src/shared/sessionDetail');
 const { projectSessionDetail } = require('../../src/electron/renderer/dashboard/sessionPlugins');
 const id = n => '00000000-0000-7000-8000-' + String(n).padStart(12,'0');
 const key = n => 'rollout-2026-12-12T12-00-00-' + id(n);
-const stamp = '2026-12-12T12:00:00.000Z';
+const stamp = new Date(2026, 11, 12, 12).toISOString();
 const row = (type,payload,timestamp=stamp) => JSON.stringify({type,timestamp,payload}) + '\n';
 const ev = (type,extra) => row('event_msg',{type,...extra});
 const header = (n,parent) => row('session_meta',{id:id(n),source:parent?{subagent:{thread_spawn:{parent_thread_id:id(parent)}}}:'vscode',...(parent?{parent_thread_id:id(parent)}:{})});
