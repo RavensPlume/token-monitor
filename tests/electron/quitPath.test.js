@@ -56,7 +56,7 @@ test('before-quit hands over without taking the quit away from the OS', () => {
   // a synchronous performQuit gives it nothing to buy.
   assert.doesNotMatch(handler, /preventDefault/);
   // electron-updater owns the restart, so that one route has to opt out.
-  assert.match(handler, /if \(skipForcedQuit\) \{ disposePluginRuntime\(\); return; \}/);
+  assert.match(handler, /if \(skipForcedQuit\) \{ syncContextBar\(\); disposePluginRuntime\(\); return; \}/);
   assert.match(main, /skipForcedQuit = true;/);
 });
 
@@ -66,6 +66,7 @@ test('tray and signal quit flush Dashboard bounds, plugins and quota history bef
   const events = [];
   const context = { console, quitRequested: false, quitInProgress: false,
     dashboardWindow: {},
+    contextBarHost: { dispose() { events.push('bar-dispose'); } },
     persistDashboardWindowBounds(win) { assert.equal(win, context.dashboardWindow); events.push('bounds'); },
     pluginRuntime: { dispose() { events.push('flush'); } },
     cancelMainWindowHibernate() {}, stopPersistBoundsTimer() {}, stopLocalCollector() {}, stopStatsStream() {}, stopHostStats() {},
@@ -78,7 +79,7 @@ test('tray and signal quit flush Dashboard bounds, plugins and quota history bef
   vm.runInNewContext(main.slice(main.indexOf('function stopAll()'), main.indexOf('\nlet quitRequested')) + '\n'
     + main.slice(main.indexOf('function performQuit()'), main.indexOf('// Write the export file set')), context);
   context.requestAppQuit();
-  assert.deepEqual(events, ['flush', 'bounds', 'quota-close', 'space-release', 'exit']);
+  assert.deepEqual(events, ['flush', 'bar-dispose', 'bounds', 'quota-close', 'space-release', 'exit']);
 });
 
 test('a failing plugin teardown cannot skip the host shutdown that follows it', () => {
@@ -108,6 +109,7 @@ test('an aborted updater handoff can reopen quota history after draining the pri
     limitsHistoryController: { dispose() { events.push('preview-close'); }, refresh() {} },
     app: { getPath: () => directory, on: (_event, callback) => { beforeQuit = callback; } },
     console, quitRequested: false, skipForcedQuit: false, idleHeapCollector: null, cancelMainWindowHibernate() {},
+    syncContextBar() { assert.equal(context.quitRequested, true); events.push('bar-stop'); },
     cancelAntigravityManagedAccountLogin() {}, workbuddyManagedAccountService: null,
     resetMacWidgetReloadThrottle() {}, rateRefreshTimer: null, appUpdateBackgroundTimer: null,
     clearInterval() {}, stopTaskbarZOrderKeeper() {}, unregisterWindowToggleShortcut() {},
@@ -138,7 +140,7 @@ test('an aborted updater handoff can reopen quota history after draining the pri
   });
   assert.equal(guard.request(), true);
   beforeQuit();
-  assert.deepEqual(events, ['preview-close', 'history-drain', 'notch-dispose', 'space-release']);
+  assert.deepEqual(events, ['preview-close', 'history-drain', 'notch-dispose', 'space-release', 'bar-stop']);
   assert.equal(guard.abort(), true);
   const recovered = context.getLimitsHistoryStore();
   assert.notEqual(recovered, previous, 'an aborted update cannot retain the permanently closed store');

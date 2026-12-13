@@ -1,0 +1,219 @@
+* { box-sizing: border-box; }
+
+body {
+  --panel: #fdfdfd;
+  --ink: #202128;
+  --sub: #585d65;
+  --line: #dadce1;
+  --warning: #935600;
+  --usage-warning: #dc7700;
+  --usage-ring: #ff9900;
+  --blue: #337bdd;
+  --green: #159d74;
+  --amber: #e6a329;
+  --purple: #8862d9;
+  --rose: #d95789;
+  --other: #138fa8;
+  --free: #dce0e6;
+  margin: 0;
+  color: var(--ink);
+  font: 13px/1.4 "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  user-select: none;
+}
+
+.dark {
+  --panel: #242529;
+  --ink: #f2f3f5;
+  --sub: #babfc8;
+  --line: #45474e;
+  --warning: #ffc979;
+  --usage-warning: #ffcf54;
+  --usage-ring: #ffcf54;
+  --blue: #659fff;
+  --green: #45c69a;
+  --amber: #f6bd54;
+  --purple: #ad8af5;
+  --rose: #f279a4;
+  --other: #56c7db;
+  --free: #50535c;
+}
+
+.color-0 { background: var(--blue); }
+.color-1 { background: var(--green); }
+.color-2 { background: var(--amber); }
+.color-3 { background: var(--purple); }
+.color-4 { background: var(--rose); }
+.color-5 { background: var(--other); }
+.color-6 { background: var(--free); }
+.meter-only { background: #858e9d; }
+.dark .meter-only { background: #a2aab7; }
+.readouts .historical { color: var(--sub); }
+
+.track {
+  display: flex;
+  height: 8px;
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.strip, .card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  white-space: nowrap;
+}
+
+.strip {
+  margin-inline-start: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  /* Windows can enforce a taller native window. Leave excess pixels transparent. */
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 12px;
+  color: var(--sub);
+  font-size: 12px;
+}
+
+.strip .track { flex: 1; min-width: 0; }
+.track > span { flex-basis: 0; }
+.binding { color: var(--ink); font-weight: 600; }
+.notice { color: var(--warning); }
+
+.readouts {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 7px;
+  color: var(--ink);
+  font-weight: 450;
+  /* On Windows Segoe UI can resolve 450 to regular. Add a little ink
+     without widening the numbers or jumping to semibold. */
+  -webkit-text-stroke: 0.13px currentColor;
+}
+.readouts > span:not([hidden]) + span { border-left: 1px solid var(--line); padding-left: 7px; }
+.readouts .metric-label { font-weight: 600; -webkit-text-stroke: 0; }
+.readouts .usage-warning { color: var(--usage-warning); }
+/* Only auto-collapsed readouts remain in the DOM with the hidden attribute. */
+.strip:has(.used[hidden] .usage-warning) .track { box-shadow: 0 0 0 1.5px var(--usage-ring); }
+.locked { font-size: 11px; padding-inline: 5px; }
+.locked .readouts { gap: 4px; }
+.locked .readouts > span:not([hidden]) + span { padding-left: 4px; }
+.strip .binding, .strip .status { flex: none; }
+.compact { padding-inline: 7px; gap: 5px; }
+.readouts:not(:has(> span:not([hidden]))),
+.readouts:has(> span:not([hidden])) ~ .unknown-size,
+.compact .binding, .strip:not(.compact) .compact-only { display: none; }
+.lock-mark {
+  flex: none;
+  position: relative;
+  width: 10px;
+  height: 8px;
+  border-radius: 2px;
+  background: var(--sub);
+  margin-top: 4px;
+}
+.lock-mark::before {
+  content: "";
+  position: absolute;
+  inset: -5px 1px 5px;
+  border: 1.5px solid var(--sub);
+  border-radius: 5px 5px 0 0;
+}
+
+.card {
+  display: block;
+  margin: 6px;
+  padding: 12px 16px;
+  height: calc(100vh - 12px);
+  border-radius: 10px;
+  box-shadow: 0 2px 5px #0003;
+  color: var(--sub);
+}
+
+.line {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+}
+
+.header { line-height: 20px; font-size: 12px; align-items: center; gap: 6px; }
+.header .pinned { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; }
+.header .session-cost { margin-inline-start: auto; }
+.header .pinned + .session-cost { margin-inline-start: 0; }
+.header .amount { color: var(--ink); font-weight: 600; }
+.card .header.tight { gap: 4px; font-size: 10px; }
+.header.tight .pinned { font-size: inherit; }
+.summary {
+  margin-top: 7px;
+  font-size: 15px;
+  line-height: 23px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.total { font-size: 14px; }
+.stats { margin-top: 4px; font-size: 12px; }
+.activity-value { color: var(--ink); font-variant-numeric: tabular-nums; }
+.compaction-warning { color: var(--usage-warning); font-weight: 600; }
+.card:has(.activity) .help { line-height: 18px; margin-top: 6px; }
+.card .track { margin: 10px 0 8px; height: 10px; }
+.category {
+  display: grid;
+  grid-template-columns: 16px 1fr 56px 94px;
+  align-items: center;
+  color: var(--ink);
+  line-height: 25px;
+}
+.dot { width: 9px; height: 9px; border-radius: 3px; }
+.percent, .count { text-align: right; font-size: 14px; }
+.percent { font-weight: 600; }
+.count { color: var(--sub); }
+.category:has(.color-6) {
+  margin-top: 4px;
+  border-top: 1px solid var(--line);
+  padding-top: 4px;
+  color: var(--sub);
+}
+.note, .help {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 17px;
+  white-space: normal;
+  text-wrap: pretty;
+}
+.help { margin-top: 10px; font-size: 13px; line-height: 21px; white-space: pre-line; text-wrap: balance; }
+
+/* Let category rows share the available height as the note wraps. */
+.card.with-footer {
+  display: flex;
+  flex-direction: column;
+}
+.with-footer .summary { margin-top: 10px; }
+.with-footer .stats:not(.activity) { margin-top: 8px; }
+.with-footer .track { flex: none; margin-top: 11px; }
+.with-footer .note { margin-block: 6px 7px; }
+.with-footer .activity {
+  margin-top: auto;
+  padding-top: 9px;
+  border-top: 1px solid var(--line);
+}
+.with-footer .category {
+  box-sizing: content-box;
+  flex: 1 1 auto;
+  max-height: 23px;
+  line-height: 20px;
+}
+
+/* At fractional DPI, leave room for longer labels up to the full 344 DIP. */
+@media (max-width: 343px) {
+  .card { padding-inline: 10px; }
+  .category { grid-template-columns: 14px 1fr 52px 86px; font-size: 12px; }
+  .percent, .count { font-size: 13px; }
+  .header { font-size: 11px; }
+  .summary, .total { font-size: 12px; }
+  .stats { font-size: 11px; }
+}

@@ -5,6 +5,16 @@ const test = require('node:test');
 const { createDefaultSettings } = require('../../src/electron/settings/defaults.mts');
 const { desktopSettings } = require('../fixtures/desktopSettings');
 
+test('a fresh Windows profile starts with an independent, disabled Codex context bar', () => {
+  const first = desktopSettings({}, 'win32');
+  assert.equal(first.codexContextBar?.enabled, false);
+  first.codexContextBar.enabled = true;
+  const second = desktopSettings({}, 'win32');
+  assert.equal(second.codexContextBar.enabled, false);
+  assert.equal(second.codexContextBar.usageThreshold, 85);
+  assert.equal(second.codexContextBar.compactionThreshold, 3);
+});
+
 test('fresh desktop settings use the supplied platform, device and environment', () => {
   for (const [platform, opacity] of [['darwin', 35], ['win32', 35], ['linux', 68]]) {
     const settings = desktopSettings({}, platform);

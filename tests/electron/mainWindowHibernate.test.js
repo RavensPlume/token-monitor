@@ -79,7 +79,7 @@ function fixture(platform = 'linux') {
       constructor(options) { super(options); mainWindowsCreated += 1; }
     },
     BaseWindow: { getAllWindows: () => [...windows] },
-    edgeDockController, notchController,
+    edgeDockController, notchController, contextBarHost: null,
     limitsHistoryController: {
       isIdleWindow: win => win.kind === 'parked-history',
       hide() {},
@@ -164,6 +164,15 @@ function fixture(platform = 'linux') {
 
 const HIBERNATE_MS = 600_000;
 const RETRY_MS = 60_000;
+
+test('a context bar alone neither retains the main window nor prevents a Windows quit', () => {
+  const run = fixture('win32');
+  const strip = run.addWindow('context-bar');
+  run.context.contextBarHost = { owns: win => win === strip };
+  assert.equal(run.context.hasDependentAppWindow(), false);
+  run.original.destroy();
+  assert.equal(run.quits(), 1);
+});
 
 test('screen lock destroys the tray UI and unlock rebuilds the dock and notch while keeping main hibernated', () => {
   const run = fixture('darwin');

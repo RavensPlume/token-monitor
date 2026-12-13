@@ -44,6 +44,18 @@ contextBridge.exposeInMainWorld('tokenMonitor', {
   getArchivedSessionCount: () => ipcRenderer.invoke('stats:archivedSessionCount'),
   listReasonixSessions: () => ipcRenderer.invoke('session:listReasonix'),
   getSessionDetail: (args) => ipcRenderer.invoke('session:getDetail', args),
+  ...(typeof process !== 'undefined' && process?.platform === 'win32' ? {
+    contextBar: {
+      status: () => ipcRenderer.invoke('context-bar:status'),
+      set: (ticket, pin) => ipcRenderer.invoke('context-bar:set', ticket, pin),
+      forget: () => ipcRenderer.send('context-bar:forget'),
+      onChange(callback) {
+        const listener = (_event, status) => callback(status);
+        ipcRenderer.on('context-bar:changed', listener);
+        return () => ipcRenderer.removeListener('context-bar:changed', listener);
+      }
+    }
+  } : {}),
   getStreamStatus: () => ipcRenderer.invoke('stream:status'),
   getServiceStatus: (options) => ipcRenderer.invoke('serviceStatus:get', options),
   getCodexResetForecast: (options) => ipcRenderer.invoke('codexResetForecast:get', options),

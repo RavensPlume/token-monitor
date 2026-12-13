@@ -83,6 +83,7 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
       getDisplayMatching: ({ x }) => displays.findLast(({ workArea }) => x >= workArea.x) || displays[0],
       getPrimaryDisplay: () => displays[0]
     },
+    contextBarHost: null,
     canPositionWindow: () => true,
     normalWindowBounds: require('../../src/electron/windowState').normalWindowBounds,
     saveSettings() {},
@@ -3287,9 +3288,14 @@ test('dashboard binds deferred drawer ownership to supplying period and invalida
   assert.match(drawerBody.innerHTML, /class="dash-drawer-composition"/);
   assert.match(drawerBody.innerHTML, /dash-ribbon-seg dash-token-swatch kind-cacheRead/);
   assert.match(drawerBody.innerHTML, /class="dash-component"/);
+  let forgottenDetails = 0;
+  context.window.tokenMonitor.contextBar = { forget: () => { forgottenDetails++; } };
+  context.state.drawer.contextBarTicket = 123;
 
   statsHandler({ event: 'stats', data: { mode: 'sync', stats: { ...collidedMonthStats, snapshot: { id: 43, source: 3 } } } });
   await Promise.resolve();
+  assert.equal(context.state.drawer.contextBarTicket, undefined);
+  assert.equal(forgottenDetails, 1, 'a collision also invalidates the main-process pin ticket');
   assert.doesNotMatch(drawerSubtitle.textContent, /MacBook/);
   assert.doesNotMatch(drawerBody.innerHTML, /dash-drawer-section-title/, 'same-Hub collision must strip already-rendered local anatomy');
   // All Time still renders its retained summaries, but a new snapshot fences detail until
@@ -3310,7 +3316,10 @@ test('dashboard binds deferred drawer ownership to supplying period and invalida
   await new Promise(setImmediate);
   context.openDrawer({ kind: 'session', session: { ...local, key: 'codex:total', sourcePeriodKey: 'allTime' } });
   assert.equal(detailCalls.length, callsBeforeAllTime + 1, 'current ownership can authorize a local read');
+  context.state.drawer.contextBarTicket = 124;
   context.applyIncomingStats(totalStats(101));
+  assert.equal(context.state.drawer.contextBarTicket, undefined);
+  assert.equal(forgottenDetails, 2, 'pending ownership also invalidates the main-process pin ticket');
   assert.equal(context.state.drawer.detailRequested, false, 'new stats revoke the previous transcript read');
   assert.equal(context.state.stats.periods.allTime.sessions['codex:total'].sourceDevice.deviceId, 'mac-local');
   context.state.periodKey = 'today';
@@ -5828,8 +5837,10 @@ test('opening a reconciled drawer after session detail removes the previous summ
     return el;
   };
   const render = kind => rendererDom.reconcileChildren(drawerBody, [block('dash-usage-summary', kind)]);
+  const state = {};
   const open = dashboardFunction('openDrawer', '\nfunction refreshActiveHover(', {
-    state: {}, els: { drawer: { dataset: {} }, drawerBody }, drawerRequestToken: 0,
+    state, els: { drawer: { dataset: {} }, drawerBody }, drawerRequestToken: 0,
+    forgetContextBarDetail: dashboardFunction('forgetContextBarDetail', '\nfunction isRemoteSession(', { state }),
     rendererDom, renderedMarkup: new WeakMap(), renderUsageDrawer: render, renderAttributionDrawer: render
   });
   for (const kind of ['workspace', 'machine', 'client', 'model']) {

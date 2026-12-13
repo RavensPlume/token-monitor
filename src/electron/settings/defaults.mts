@@ -6,6 +6,7 @@ import limits from '../../shared/limits/collector.js';
 import pluginPlacements from '../../shared/plugins/placements.js';
 import syncUpload from '../../shared/syncUploadInterval.js';
 import trayLayout from '../../shared/trayLayout.js';
+import contextBar from '../contextBar/host.js';
 import accountSettings from '../limits/accountSettings.js';
 import macBackdrop from '../macBackdropMode.js';
 import homeModules from '../renderer/homeModulePreferences.js';
@@ -173,6 +174,7 @@ export function createDefaultSettings({ env, platform, getDefaultDeviceId }: Def
     clients: clientTracking.clientsCsvForSetting(env.TOKEN_MONITOR_CLIENTS),
     codexDotsEnabled: env.TOKEN_MONITOR_CODEX_LOCAL_USAGE === '1',
     codexDotsVisible: true,
+    codexContextBar: contextBar.normalizeContextBar(),
     customScanPaths: {},
     clientDisplayOrder: '',
     separateQoderClients: false,

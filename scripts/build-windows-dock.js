@@ -43,7 +43,10 @@ function buildWindowsDock({ root = path.resolve(__dirname, '..') } = {}) {
 // electron-builder also invokes this for direct CLI builds; --prepackaged uses
 // the helper already present in the unpacked application.
 async function beforePack(context) {
-  if (context.electronPlatformName === 'win32') buildWindowsDock({ root: context.packager.projectDir });
+  if (context.electronPlatformName !== 'win32') return;
+  const root = context.packager.projectDir;
+  buildWindowsDock({ root });
+  require('./build-windows-context').buildWindowsContext({ root });
 }
 
 if (require.main === module) console.log(buildWindowsDock());

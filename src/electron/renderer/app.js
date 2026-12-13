@@ -13415,9 +13415,11 @@ function patchRenderedNode(current, next) {
     if (current.getAttribute(name) !== value) current.setAttribute(name, value);
   }
   if (current instanceof HTMLInputElement && current.type === 'checkbox'
-    && (current.id.startsWith('codexDots') || current.id.startsWith('toolTrackEnabled-qoder') || current.id === 'qoderSeparateDisplay')) {
+    && (current.id.startsWith('codexDots') || current.id.startsWith('codexContextBar') || current.id.startsWith('toolTrackEnabled-qoder') || current.id === 'qoderSeparateDisplay')) {
     current.checked = next.checked;
   }
+  if (current instanceof HTMLInputElement && current.type === 'number' && current.id.startsWith('codexContextBar')
+    && current !== document.activeElement && current.value !== next.value) current.value = next.value;
   const currentChildren = Array.from(current.childNodes);
   const nextChildren = Array.from(next.childNodes);
   for (let index = 0; index < nextChildren.length; index += 1) {
@@ -13555,6 +13557,156 @@ function codexDotsSettingState(key) {
     pending = true;
   }
   return { checked, pending };
+}
+
+function contextBarSettings() {
+  const panel = document.createElement('div');
+  panel.className = 'codex-dots-settings codex-context-bar-settings';
+  const pending = [...pendingSettingsPatches].find(patch => patch.codexContextBar);
+  const prefs = pending?.codexContextBar || state.settings.codexContextBar || {};
+  const tracked = enabledClientSet().has('codex');
+  const checked = (settings, key) => key.startsWith('show') ? settings[key] !== false : settings[key] === true;
+  const available = tracked && prefs.enabled;
+  const expanded = available && !state.contextBarSettingsCollapsed;
+  function control(key, id, text, number = false, shortText = '') {
+    const master = key === 'enabled';
+    const reminder = key === 'usageThreshold' ? 'showUsageWarning'
+      : key === 'compactionThreshold' ? 'showCompactionWarning' : null;
+    const max = key === 'compactionThreshold' ? 999 : 100;
+    const fallback = key === 'compactionThreshold' ? 3 : key === 'usageThreshold' ? 85 : 0;
+    const row = document.createElement(master ? 'div' : 'label');
+    row.className = number ? 'context-bar-offset' : 'checkbox-label codex-dots-setting';
+    const label = document.createElement(master && available ? 'button' : 'span');
+    label.textContent = shortText || text;
+    const input = document.createElement('input');
+    input.id = 'codexContextBar' + id;
+    input.type = number ? 'number' : 'checkbox';
+    if (number) {
+      input.value = String(prefs[key] ?? fallback);
+      input.step = '1';
+      input.min = reminder ? '1' : '-32768';
+      input.max = reminder ? String(max) : '32768';
+      if (reminder) {
+        input.inputMode = 'numeric';
+        input.addEventListener('keydown', event => {
+          if (event.key === 'Enter') input.blur();
+        });
+      }
+    } else {
+      input.checked = checked(prefs, key);
+    }
+    input.disabled = !!pending || (!tracked && !prefs.enabled) || (!!reminder && !checked(prefs, reminder));
+    if (master || shortText) input.setAttribute('aria-label', text);
+    if (shortText) input.title = text;
+    if (expanded) input.setAttribute('aria-describedby', 'codexContextBarNote');
+    if (master && !tracked) {
+      panel.title = t('settings.tools.contextBarTracking');
+      input.setAttribute('aria-description', panel.title);
+    }
+    if (master && available) {
+      label.type = 'button';
+      label.id = 'codexContextBarDisclosure';
+      label.setAttribute('aria-controls', 'codexContextBarDetails');
+      label.setAttribute('aria-expanded', String(expanded));
+      const arrow = document.createElement('span');
+      arrow.className = 'cursor-disclosure-icon';
+      arrow.setAttribute('aria-hidden', 'true');
+      label.append(arrow);
+      label.addEventListener('click', () => {
+        // The health panel reconciles the current button across refreshes.
+        state.contextBarSettingsCollapsed = !state.contextBarSettingsCollapsed;
+        refillOpenClientHealthPanel();
+      });
+    }
+    input.addEventListener('change', async () => {
+      if ([...pendingSettingsPatches].some(patch => patch.codexContextBar)) return;
+      const saved = state.settings.codexContextBar;
+      if (number && (!Number.isFinite(input.valueAsNumber) ||
+        (reminder && (!/^\d+$/.test(input.value) || input.valueAsNumber < 1 || input.valueAsNumber > max)))) {
+        input.value = String(saved[key] ?? fallback);
+        return;
+      }
+      if (master && input.checked) state.contextBarSettingsCollapsed = false;
+      input.disabled = true;
+      try {
+        const saving = saveSettings({ codexContextBar: { ...saved, [key]: number ? input.valueAsNumber : input.checked } });
+        refillOpenClientHealthPanel();
+        await saving;
+      } catch (_) {
+        // saveSettings reloads the durable settings on failure.
+      } finally {
+        if (number) input.value = String(state.settings.codexContextBar[key] ?? fallback);
+        else input.checked = checked(state.settings.codexContextBar, key);
+        input.disabled = false;
+        refillOpenClientHealthPanel();
+      }
+    });
+    row.append(label, input);
+    return row;
+  }
+  panel.append(control('enabled', 'Enabled', t('settings.tools.contextBar')));
+  if (!available) return panel;
+  const details = document.createElement('div');
+  details.id = 'codexContextBarDetails';
+  details.hidden = !expanded;
+  panel.append(details);
+  if (!expanded) return panel;
+  const metrics = document.createElement('div');
+  metrics.className = 'context-bar-metrics';
+  const readouts = document.createElement('div');
+  readouts.className = 'context-bar-readouts';
+  for (const name of ['Speed', 'Cache', 'Usage']) {
+    const key = 'settings.tools.contextBar' + name;
+    readouts.append(control('show' + name, 'Show' + name, t(key), false, t(key + 'Short')));
+  }
+  metrics.append(readouts);
+  details.append(metrics);
+  if (checked(prefs, 'showUsage')) {
+    const warning = document.createElement('div');
+    warning.className = 'context-bar-warning';
+    warning.append(
+      control('showUsageWarning', 'ShowUsageWarning', t('settings.tools.contextBarUsageWarning')),
+      control('usageThreshold', 'UsageThreshold', t('settings.tools.contextBarThreshold'), true)
+    );
+    metrics.append(warning);
+  }
+  const compactions = document.createElement('div');
+  compactions.className = 'context-bar-warning';
+  compactions.append(
+    control('showCompactionWarning', 'ShowCompactionWarning', t('settings.tools.contextBarCompactionWarning')),
+    control('compactionThreshold', 'CompactionThreshold', t('settings.tools.contextBarCompactionThreshold'), true)
+  );
+  metrics.append(compactions);
+  details.append(control('followWindow', 'FollowWindow', t('settings.tools.contextBarFollow')));
+  details.append(control('manual', 'Manual', t('settings.tools.contextBarManual')));
+  if (prefs.manual) {
+    const offsets = document.createElement('div');
+    offsets.className = 'context-bar-offsets';
+    offsets.append(control('offsetX', 'OffsetX', 'X (DIP)', true), control('offsetY', 'OffsetY', 'Y (DIP)', true));
+    details.append(offsets);
+  }
+  if (state.contextBarSuffix) {
+    const unlock = document.createElement('button');
+    unlock.id = 'codexContextBarUnlock';
+    unlock.type = 'button';
+    unlock.textContent = t('settings.tools.contextBarUnlock', { id: state.contextBarSuffix });
+    unlock.addEventListener('click', async () => {
+      unlock.disabled = true;
+      try { await window.tokenMonitor.contextBar.set(null, false); }
+      finally { unlock.disabled = false; }
+    });
+    details.append(unlock);
+  }
+  const note = document.createElement('div');
+  note.id = 'codexContextBarNote';
+  note.className = 'tool-health-group-meta';
+  note.textContent = prefs.manual ? t('settings.tools.contextBarOffsetNote') : t('settings.tools.contextBarNote');
+  if (prefs.followWindow) {
+    note.textContent = t('settings.tools.contextBarFollowNote')
+      + (prefs.manual ? ' ' + t('settings.tools.contextBarOffsetNote') : '');
+  }
+  details.append(note);
+  return panel;
 }
 
 function qoderCollectionControls(group) {
@@ -13708,6 +13860,7 @@ function clientHealthGroup(group, notes, clientId) {
       dots.className = 'codex-dots-settings';
       dots.append(row, visibility, note);
       body.append(dots);
+      if (state.appInfo?.platform === 'win32') body.append(contextBarSettings());
     }
     const stamps = [
       ['lastAttemptAt', 'settings.tools.health.lastAttempt'],
@@ -14271,6 +14424,7 @@ function toolPreferenceRenderSignature(untrackedTags) {
       state.settings?.compactTokenUnits || '',
       state.settings?.codexDotsEnabled === true,
       state.settings?.codexDotsVisible !== false,
+      state.settings?.codexContextBar,
       JSON.stringify(state.settings?.customScanPaths || {})
     ],
     query: toolPreferenceQuery(),
@@ -17757,6 +17911,15 @@ els.appUpdateCheckButton.addEventListener('click', async () => {
 els.appUpdateViewReleaseButton.addEventListener('click', async () => {
   await runAppUpdateAction();
 });
+
+function updateContextBarLock(status) {
+  if (!status || state.contextBarSuffix === status.suffix) return;
+  state.contextBarSuffix = status.suffix;
+  if (state.settings) refillOpenClientHealthPanel();
+}
+
+window.tokenMonitor.contextBar?.onChange(updateContextBarLock);
+window.tokenMonitor.contextBar?.status().then(updateContextBarLock).catch(() => {});
 
 window.tokenMonitor.onSettingsPush?.((next) => {
   if (!next) return;

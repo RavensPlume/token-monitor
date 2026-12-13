@@ -525,6 +525,9 @@ function escapeHtml(value) {
 }
 
 function applyTranslations() {
+  const lock = els.drawerBody?.querySelector('#codexContextBarLock');
+  if (lock) lock.textContent = lock.dataset.suffix
+    ? t('settings.tools.contextBarUnlock', { id: lock.dataset.suffix }) : t('dashboard.sessions.contextBarLock');
   document.querySelectorAll('[data-i18n]').forEach((node) => { node.textContent = t(node.getAttribute('data-i18n')); });
   els.trendFilter.setAttribute('aria-label', t('dashboard.filter.title'));
   els.trendFilterSearch.placeholder = t('dashboard.filter.search');
@@ -3437,6 +3440,7 @@ function drawerStatGrid(pairs) {
 }
 
 function closeDrawer({ restoreFocus = true } = {}) {
+  forgetContextBarDetail();
   const focusDate = state.drawer?.returnHeatmapDate;
   const opener = state.drawer?.kind === 'subscription' ? state.drawer.opener : null;
   state.subscriptionColorPicker?.close();
@@ -3457,6 +3461,13 @@ function closeDrawer({ restoreFocus = true } = {}) {
       (matches[opener.index] || matches[0] || els.subscriptionsPane?.querySelector('.dash-subs-overview-head .dash-subs-add, .home-empty-action'))?.focus({ preventScroll: true });
     });
   }
+}
+
+function forgetContextBarDetail() {
+  if (state.drawer?.kind !== 'session') return;
+  if (!state.drawer.contextBarTicket && !(state.drawer.detailRequested && state.settings?.codexContextBar?.enabled)) return;
+  delete state.drawer.contextBarTicket;
+  window.tokenMonitor.contextBar?.forget();
 }
 
 function isRemoteSession(session) {
@@ -3574,6 +3585,12 @@ function loadSessionDrawerDetail(s, token, baseGrid) {
     snapshotSource: state.stats?.snapshot?.source
   }).then((detail) => {
     if (token !== drawerRequestToken || !detail || detail.found !== true) return;
+    if (detail.contextBarTicket && state.drawer) {
+      state.drawer.contextBarTicket = detail.contextBarTicket;
+      window.tokenMonitor.contextBar.status().then(status => {
+        if (token === drawerRequestToken) renderContextBarAction(status);
+      }).catch(() => {});
+    }
     const anatomy = modelApi?.computeSessionDetailAnatomy?.(detail) || modelApi?.computeTokenAnatomy?.(detail);
     const currentBaseGrid = typeof state.drawer?.detailBaseGrid === 'string'
       ? state.drawer.detailBaseGrid
@@ -3615,11 +3632,41 @@ function drawerTokenComposition(segments) {
   if (!segments?.length) return '';
   const ribbon = segments.map(seg => ribbonSegmentHtml(seg.key, seg.tokens)).join('');
   const parts = segments.map(seg =>
-    `<div class="dash-component"><span><i class="dash-bd-swatch dash-token-swatch kind-${seg.key}"></i>${escapeHtml(t(seg.labelKey))}</span>`
-    + `<span class="dash-bd-val">${escapeHtml(formatCompact(seg.tokens))}</span><span class="dash-bd-pct">${(100 * seg.share).toFixed(1)}%</span></div>`
+    `<div class="dash-component"><span><i class="dash-bd-swatch dash-token-swatch kind-${seg.key}"></i><span data-i18n="${escapeHtml(seg.labelKey)}">${escapeHtml(t(seg.labelKey))}</span></span>`
+    + `<span class="dash-bd-val" data-tokens="${Number(seg.tokens)}">${escapeHtml(formatCompact(seg.tokens))}</span><span class="dash-bd-pct">${(100 * seg.share).toFixed(1)}%</span></div>`
   ).join('');
-  return `<div class="dash-drawer-composition"><div class="dash-drawer-section-title">${escapeHtml(t('dashboard.anatomy.title'))}</div>`
+  return `<div class="dash-drawer-composition"><div class="dash-drawer-section-title" data-i18n="dashboard.anatomy.title">${escapeHtml(t('dashboard.anatomy.title'))}</div>`
     + `<div class="dash-ribbon" aria-hidden="true">${ribbon}</div>${parts}</div>`;
+}
+
+function sessionUsageSummary(session) {
+  return drawerUsageSummary(
+    formatCompact(session.totalTokens), formatCost(session.costUsd, session.unpricedTokens), [
+      [t('dashboard.sessions.context'), session.context ? `${session.context.percentUsed}%` : null],
+      [t('dashboard.sessions.cacheWarm'), session.promptCache
+        ? t('dashboard.sessions.cacheRemaining', { minutes: session.promptCache.minutes }) : null]
+    ]
+  );
+}
+
+// Keep the live drawer mounted. Reopening a detail would issue a second read.
+function refreshSessionSummary(drawer) {
+  if (drawer.groupMembers) {
+    openDrawer({ ...drawer, groupScrollTop: els.drawerBody.scrollTop });
+    return;
+  }
+  const summary = els.drawerBody.querySelector('.dash-usage-summary');
+  if (!summary || !drawer.detailBaseGrid) return;
+  const base = document.createElement('template');
+  base.innerHTML = drawer.detailBaseGrid;
+  base.content.querySelector('.dash-usage-summary').outerHTML = sessionUsageSummary(drawer.session);
+  drawer.detailBaseGrid = base.innerHTML;
+  for (const part of base.content.querySelector('.dash-usage-summary').children) {
+    summary.querySelector('.' + part.className)?.replaceWith(part.cloneNode(true));
+  }
+  for (const value of els.drawerBody.querySelectorAll('.dash-component .dash-bd-val[data-tokens]')) {
+    value.textContent = formatCompact(Number(value.dataset.tokens));
+  }
 }
 
 function drawerGroupMembers(session) {
@@ -3661,6 +3708,33 @@ function drawerGroupMembers(session) {
     + `<span>${escapeHtml(t('dashboard.heatmap.tokens'))}</span><span>${escapeHtml(t('dashboard.hero.cost'))}</span></div>`
     + main.join('') + (heading ? `<div class="dash-drawer-section-title">${escapeHtml(heading)}</div>` : '')
     + members.join('') + '</div>';
+}
+
+function renderContextBarAction(status) {
+  const ticket = state.drawer?.contextBarTicket;
+  if (!ticket) return;
+  const card = els.drawerBody.querySelector('.dash-usage-summary');
+  if (!card) return;
+  const previous = card.querySelector('#codexContextBarLock');
+  if (state.drawer.detailRequested !== true || state.drawer.pendingOwnershipDetail
+    || !status?.enabled || status.ticket !== ticket) {
+    previous?.remove();
+    return;
+  }
+  const button = previous || document.createElement('button');
+  button.type = 'button';
+  button.id = 'codexContextBarLock';
+  button.dataset.suffix = status.locked ? status.suffix : '';
+  button.textContent = status.locked
+    ? t('settings.tools.contextBarUnlock', { id: status.suffix }) : t('dashboard.sessions.contextBarLock');
+  button.onclick = async () => {
+    button.disabled = true;
+    try {
+      const accepted = await window.tokenMonitor.contextBar.set(ticket, !status.locked);
+      if (!accepted) button.remove();
+    } finally { button.disabled = false; }
+  };
+  if (!previous) card.append(button);
 }
 
 // A subscription opened from a row (or the add button) hands focus back to
@@ -3784,6 +3858,7 @@ function renderUsageDrawer(kind, item) {
 }
 
 function openDrawer(payload) {
+  forgetContextBarDetail();
   state.subscriptionColorPicker?.close();
   // Moving to another record inside the drawer keeps the control it came from.
   if (payload.kind === 'subscription') {
@@ -3921,13 +3996,7 @@ function openDrawer(payload) {
     const backHtml = payload.returnToGroup
       ? `<button type="button" class="dash-drawer-back" data-drawer-back="true">← ${escapeHtml(payload.returnToGroup.title || payload.returnToGroup.projectLabel || payload.returnToGroup.clientLabel || '')}</button>`
       : '';
-    const baseGrid = backHtml + drawerUsageSummary(
-      formatCompact(effectiveSession.totalTokens), formatCost(effectiveSession.costUsd, effectiveSession.unpricedTokens), [
-        [t('dashboard.sessions.context'), effectiveSession.context ? `${effectiveSession.context.percentUsed}%` : null],
-        [t('dashboard.sessions.cacheWarm'), effectiveSession.promptCache
-          ? t('dashboard.sessions.cacheRemaining', { minutes: effectiveSession.promptCache.minutes }) : null]
-      ]
-    );
+    const baseGrid = backHtml + sessionUsageSummary(effectiveSession);
 
     if (isGroupSession) {
       state.drawer = {
@@ -4330,6 +4399,7 @@ function syncOpenSessionDrawer(periodKey, periodSessions, snapshot) {
     && !isRemoteSession(resolvedSession)
     && !omissionsUnresolved;
   if (!stillConfirmedLocal) {
+    forgetContextBarDetail();
     if (state.drawer.detailRequested === true) {
       if (typeof drawerRequestToken === 'number') drawerRequestToken += 1;
       if (typeof els !== 'undefined' && els?.drawerBody && typeof state.drawer.detailBaseGrid === 'string') {
@@ -4546,6 +4616,7 @@ function applyIncomingStats(nextStats, { expectedPushSeq = null, fromPush = fals
       ? hasPendingSyncedOwnership(state.stats, drawerPeriodKey)
       : (state.stats?.sessionDetailsOmitted?.[drawerPeriodKey] > 0 && !isSyncedSessionPagesLoaded(state.stats, drawerPeriodKey));
     if (stillPending) {
+      forgetContextBarDetail();
       if (state.drawer.detailRequested === true) {
         if (typeof drawerRequestToken === 'number') drawerRequestToken += 1;
         if (typeof els !== 'undefined' && els?.drawerBody && typeof state.drawer.detailBaseGrid === 'string') {
@@ -5379,9 +5450,13 @@ async function boot() {
   window.tokenMonitor.dashboard.ready();
 }
 
+window.tokenMonitor.contextBar?.onChange(renderContextBarAction);
+
 window.tokenMonitor.onSettingsPush?.((next) => {
   if (!next) return;
   const previousSettings = state.settings;
+  const previousLocale = state.locale;
+  const previousCurrency = state.currency;
   const prevHubMode = previousSettings?.hubMode;
   const prevHubUrl = previousSettings?.hubUrl;
   state.settings = { ...(state.settings || {}), ...next };
@@ -5399,6 +5474,13 @@ window.tokenMonitor.onSettingsPush?.((next) => {
   const previousReduceMotion = state.reduceMotion;
   applyAppearance(state.settings);
   let needsRender = destinationChanged;
+  // An open drawer formats token totals while applying the new language.
+  const previousUnits = state.compactTokenUnits;
+  const nextCompactTokenUnits = compactTokenApi.normalizeCompactTokenUnits(state.settings.compactTokenUnits);
+  if (state.compactTokenUnits !== nextCompactTokenUnits) {
+    state.compactTokenUnits = nextCompactTokenUnits;
+    needsRender = true;
+  }
   const nextLocale = i18n.resolveLocale(state.settings.locale || state.settings.language, navigator.languages);
   if (state.locale !== nextLocale) {
     state.locale = nextLocale;
@@ -5415,11 +5497,6 @@ window.tokenMonitor.onSettingsPush?.((next) => {
     }
     needsRender = true;
   }
-  const nextCompactTokenUnits = compactTokenApi.normalizeCompactTokenUnits(state.settings.compactTokenUnits);
-  if (state.compactTokenUnits !== nextCompactTokenUnits) {
-    state.compactTokenUnits = nextCompactTokenUnits;
-    needsRender = true;
-  }
   if (next.currencyRatesEffective && window.TokenMonitorCurrency?.configureRates) {
     window.TokenMonitorCurrency.configureRates(next.currencyRatesEffective);
     needsRender = true;
@@ -5427,6 +5504,11 @@ window.tokenMonitor.onSettingsPush?.((next) => {
   if (next.currency && state.currency !== next.currency) {
     state.currency = next.currency;
     needsRender = true;
+  }
+  if (state.drawer?.kind === 'session' && (previousLocale !== state.locale || previousUnits !== state.compactTokenUnits
+    || previousCurrency !== state.currency || (next.currencyRatesEffective &&
+      JSON.stringify(previousSettings?.currencyRatesEffective) !== JSON.stringify(next.currencyRatesEffective)))) {
+    refreshSessionSummary(state.drawer);
   }
   if (state.reduceMotion !== previousReduceMotion) needsRender = true;
   if ('subscriptions' in next || 'subscriptionsUpdatedAt' in next || 'subscriptionsOrphaned' in next) needsRender = true;

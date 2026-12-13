@@ -71,6 +71,16 @@ Rollout filenames are transcript lookup keys and can contain multiple UUIDs; do 
 
 Cache read/write counts and cache-hit-rate statistics are based on recorded usage. Recent context counts keep their existing ten-minute visibility window.
 
+## Windows context bar
+
+The Windows app has a separate, opt-in context bar under the Codex collection controls. It requires Codex tracking. The bar works with all plugins disabled. The locator and local analysis worker are independent of the Dots ledger and the usage totals sent to the Hub. The strip shows estimates from classifiable text in a single local rollout. The recorded context occupancy remains a separate measurement.
+
+Automatic placement requires a verified gap in the Codex toolbar. The optional metrics keep their configured order. When space is limited, context usage takes priority over cache hits and output speed. Manual placement starts 16 DIP from the right and 72 DIP from the bottom of the visible window. Positive offsets move right and down. This mode can overlap controls, so the strip passes clicks through.
+
+Window following is experimental and off by default. Enable it, then focus a local Codex conversation once. Switching applications can keep the strip attached to that window. Uncertain identity, an unreliable window order or a covered strip can suspend background display. See the [Windows locator contract](../../src/windows-context/README.md).
+
+To pin a session, open an individual local Codex session in the Dashboard and use its context card. Pinning requires a current source, a unique local JSONL file and matching native metadata. Incomplete or conflicting synced ownership, WSL-only transcripts, compressed-only logs and Work-only observations cannot supply a pin. The lock survives closing the Dashboard. Unlock from the same session or the Codex collection controls. Disabling the bar, locking the screen, changing the source, account or title privacy, and quitting clear the in-memory lock.
+
 ## Output-rate timing
 
 Codex can persist `token_count` after local tools finish. Its timestamp is therefore not always the response completion time. New scanner support must pair `token_usage_record.usage` with the same accepted response counters before using its timestamp as completion, and derive the start from request boundaries without moving it forward when an asynchronous tool result arrives during model output. Older records need a conservative event-based estimate; missing, mismatched or non-positive timing must preserve tokens while contributing no performance sample. Never subtract a sum of tool durations: parallel tool execution and model output can overlap.

@@ -2852,6 +2852,22 @@ html.native-liquid-glass .dash-skyline-reset-btn {
 }
 .dash-drawer-stat-k { font-size: 10px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--readable-muted, var(--muted)); }
 .dash-drawer-stat-v { font-size: 15px; font-weight: 650; font-variant-numeric: tabular-nums; }
+#codexContextBarLock {
+  display: block;
+  margin-top: 10px;
+  padding: 4px 0;
+  max-width: 100%;
+  text-align: start;
+  overflow-wrap: anywhere;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+#codexContextBarLock:hover { text-decoration: underline; }
 
 .dash-drawer-section-title {
   font-size: 10.5px;

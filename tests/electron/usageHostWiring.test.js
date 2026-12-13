@@ -85,7 +85,7 @@ for (const primeArchive of [false, true]) {
       const start = main.indexOf('function createElectronUsageRuntime(');
       let delivery;
       let limits;
-      const context = { usageTransform: transform, latestUsageHost: null, settings: {},
+      const context = { usageTransform: transform, latestUsageHost: null, contextBarCostAfter: 0, settings: {},
         usageTransformSettings: (settings) => settings,
         console: { log: () => {} },
         createUsageHost: (options, host) => {
@@ -192,7 +192,7 @@ test('Electron releases prime only on transformed worker delivery and forwards f
   const events = [];
   const context = {
     console: { log: () => {} },
-    latestUsageHost: null,
+    latestUsageHost: null, contextBarCostAfter: 0,
     usageTransform: { release: () => { releases += 1; } },
     createUsageHost: (options) => { captured = options; return { whenIdle: async () => {} }; },
     usageTransformSettings: (settings) => settings,
@@ -244,7 +244,7 @@ test('Electron runtime replacement restores the drained in-process anchor', asyn
   });
   const start = main.indexOf('function createElectronUsageRuntime(');
   const context = {
-    latestUsageHost: null, settings: {},
+    latestUsageHost: null, contextBarCostAfter: 0, settings: {},
     usageTransformSettings: () => ({}),
     createUsageHost: (options, host) => createUsageHost(options, host, { worker: false })
   };

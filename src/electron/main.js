@@ -310,6 +310,7 @@ const { deviceHistoryRevision, historyPreview, historyRevision } = require('../s
 const { completeHistorySource, resolveCompleteHistory, resolveCompleteHistoryWithDevices } = require('./historySource');
 const { fixedPeriodHistoryMeta } = require('./fixedPeriodHistory');
 const { readSessionDetailForPlatform, runSessionDetailWorker } = require('../shared/sessionDetailResolver');
+const { normalizeContextBar, fromWindow, canLockLocalSession, createContextBarHost } = require('./contextBar/host');
 const { startDiscordRpc, stopDiscordRpc, updateDiscordRpc } = require('./discordRpc');
 const {
   commitMacWidgetSnapshot,
@@ -1171,6 +1172,7 @@ async function switchCodexSystemAccount(id) {
       // the switch. Quota data catches up through one targeted refresh below.
       codexPresentationActiveAccountId = result.activeAccountId || id;
       codexPresentationPendingAccountId = codexPresentationActiveAccountId;
+      syncContextBarAccount(null, true);
       codexPresentationPendingSince = Date.now();
       pushCodexActiveAccountToRenderer(result.activeAccount);
       pushSettingsToRenderer();
@@ -1355,6 +1357,7 @@ function supportsMainWindowHibernate() {
 function hasDependentAppWindow() {
   return BaseWindow.getAllWindows().some(win => win !== mainWindow
     && !edgeDockController?.owns(win) && !notchController?.owns(win)
+    && !contextBarHost?.owns(win)
     && !limitsHistoryController?.isIdleWindow(win));
 }
 
@@ -2006,6 +2009,7 @@ function readSettings() {
     }
     merged.codexDotsEnabled = parseBoolean(merged.codexDotsEnabled, false);
     merged.codexDotsVisible = parseBoolean(merged.codexDotsVisible, true);
+    merged.codexContextBar = normalizeContextBar(merged.codexContextBar);
     merged.collectionMode = normalizeCollectionMode(merged.collectionMode);
     merged.collectionIntervalMs = normalizeCollectionIntervalMs(merged.collectionIntervalMs);
     merged.syncUploadIntervalMs = normalizeSyncUploadIntervalMs(merged.syncUploadIntervalMs);
@@ -2296,7 +2300,13 @@ function createElectronUsageRuntime(options) {
         console.log(`[session-archive] release failed: ${error.message}`);
       }
     }
-    return callback?.(summary, reason, meta);
+    const accepted = callback?.(summary, reason, meta);
+    // A preview can carry forward the previous all-time ledger with a new
+    // timestamp. Only a complete, accepted scan can release the cost guard.
+    if (callback === options.onUpdate && accepted?.allTime && Date.parse(accepted.updatedAt) > contextBarCostAfter) {
+      contextBarCostAfter = 0;
+    }
+    return accepted;
   };
   latestUsageHost = createUsageHost({
     ...options,
@@ -5408,6 +5418,76 @@ function pushSettingsToRenderer() {
 let edgeDockController = null;
 let notchController = null;
 let dockAppearancePreview = null;
+let contextBarHost = null;
+let contextBarSuspended = false;
+let contextBarAccountGeneration = 0;
+let contextBarLiveKey = '';
+let contextBarCostSource = '';
+let contextBarCostAfter = 0;
+
+// An unmanaged local login can change while the tray selection stays empty.
+// Keep the last known key in main across incomplete samples. Only the revision
+// reaches the bar, and a managed switch invalidates immediately before refresh.
+function syncContextBarAccount(liveProvider, switched) {
+  if (!settings?.codexContextBar?.enabled) return;
+  const key = liveProvider?.accountKey;
+  if (!switched && (!key || key === contextBarLiveKey)) return;
+  if (key) contextBarLiveKey = key;
+  contextBarAccountGeneration++;
+  syncContextBar();
+}
+
+function syncContextBar() {
+  if (!contextBarHost) return;
+  const source = JSON.stringify([settings.deviceId, settings.hubMode, hubModeGeneration,
+    contextBarAccountGeneration, settings.customScanPaths?.codex]);
+  if (contextBarCostSource && contextBarCostSource !== source) contextBarCostAfter = Date.now();
+  contextBarCostSource = source;
+  if (!settings.codexContextBar?.enabled) contextBarLiveKey = '';
+  else if (!contextBarLiveKey) contextBarLiveKey = localLiveCodexProvider(latestStats, settings.deviceId)?.accountKey || '';
+  contextBarHost.configure({
+    settings, generation: hubModeGeneration, suspended: contextBarSuspended || quitRequested,
+    accountGeneration: contextBarAccountGeneration, language: trayMenuLocale(),
+    theme: settings.macGlassFollowSystem !== false ? 'system' : nativeMaterialOptions(settings).dark ? 'dark' : 'light'
+  });
+}
+
+function installContextBar() {
+  const electron = require('electron');
+  const { estimateSessionCost } = require('./contextBar/sessionCost');
+  const overlay = require('./contextBar/overlay').createContextBarOverlay({
+    electron, logger: console.warn, readCost: () => controller.getSessionCost()
+  });
+  const controller = require('./contextBar/controller').createContextBarController({
+    estimateCost: (id, proof) => contextBarCostAfter ? null : estimateSessionCost(
+      mode === 'local' ? localDevice : lastCollectedDevice, settings.deviceId, id, settings.currency, proof),
+    electron, onState: overlay.show, backgroundVisible: overlay.backgroundVisible
+  });
+  contextBarHost = createContextBarHost({
+    controller, overlay, main: () => mainWindow, dashboard: () => dashboardWindow,
+    isLocal: request => canLockLocalSession(request, {
+      generation: hubModeGeneration, mode, hubMode: settings.hubMode, deviceId: settings.deviceId,
+      localDevice: lastCollectedDevice, stats: latestStatsMatchCurrentSource() ? latestStats : null
+    })
+  });
+  ipcMain.handle('context-bar:status', event => contextBarHost.status(event));
+  ipcMain.handle('context-bar:set', (event, ticket, pin) => contextBarHost.set(event, ticket, pin));
+  ipcMain.on('context-bar:forget', event => contextBarHost.forget(event));
+  powerMonitor.on('lock-screen', () => { contextBarSuspended = true; syncContextBar(); });
+  powerMonitor.on('unlock-screen', () => { contextBarSuspended = false; syncContextBar(); });
+}
+
+function assertContextBarSettings(event, patch) {
+  if (Object.hasOwn(patch, 'codexContextBar')
+    && (process.platform !== 'win32' || !fromWindow(event, mainWindow) || Object.keys(patch).length !== 1)) {
+    throw new Error('Context bar settings require the Windows main window');
+  }
+  // The existing source picker can also enable tracking in the same save.
+  // Only that window may change roots used by a current or future bar.
+  if (process.platform === 'win32' && Object.hasOwn(patch, 'customScanPaths') && !fromWindow(event, mainWindow)) {
+    throw new Error('Editing local scan paths requires the main window');
+  }
+}
 
 function dockAppearanceSettings() {
   return dockAppearancePreview ? { ...settings, ...dockAppearancePreview } : settings;
@@ -6356,7 +6436,9 @@ function syncCodexPresentationActiveAccount() {
     pendingAccountId: codexPresentationPendingAccountId,
     pendingSince: codexPresentationPendingSince
   });
+  const switched = codexPresentationActiveAccountId !== selection.activeAccountId;
   codexPresentationActiveAccountId = selection.activeAccountId;
+  syncContextBarAccount(liveProvider, switched);
   codexPresentationPendingAccountId = selection.pendingAccountId;
   if (!codexPresentationPendingAccountId) codexPresentationPendingSince = 0;
 }
@@ -6560,6 +6642,7 @@ function startMode() {
   hubModeGeneration += 1;
   advanceMacWidgetProducerAndSourceEpoch();
   clearLatestHubStatsCache();
+  if (settings.codexContextBar?.enabled) syncContextBar();
   fixedRangeReads.clear();
   edgeDockManualStats = null;
   const icloudStop = stopIcloudRuntime();
@@ -6697,6 +6780,7 @@ function reconfigureUsageRuntimeForMode() {
 // really gone before a new one starts on the same paths.
 function stopAll() {
   disposePluginRuntime();
+  contextBarHost?.dispose();
   cancelMainWindowHibernate();
   stopPersistBoundsTimer();
   persistDashboardWindowBounds(dashboardWindow);
@@ -6759,7 +6843,7 @@ const updateInstallQuit = createUpdateInstallQuitGuard({
   ...updateInstallQuitPolicy(),
   watchdogEnabled: () => updateHandoffObserved,
   claim: () => { quitRequested = true; skipForcedQuit = true; },
-  release: () => { quitRequested = false; skipForcedQuit = false; },
+  release: () => { quitRequested = false; skipForcedQuit = false; syncContextBar(); },
   onStalled: () => {
     // The bound is far enough out that reaching it means the install genuinely
     // stalled, which is exactly what the user is looking at: they pressed Install
@@ -7569,6 +7653,14 @@ function loadWindowFile(target, options = {}) {
   });
 }
 
+// Auxiliary windows must not keep the process running if the dashboard
+// outlives the widget, or the widget is closed last.
+function quitIfOnlyAuxiliaryWindows() {
+  if (quitRequested || mainWindowHibernated || process.platform === 'darwin') return;
+  if (BaseWindow.getAllWindows().every(other => edgeDockController?.owns(other)
+    || notchController?.owns(other) || contextBarHost?.owns(other))) app.quit();
+}
+
 function createWindow(boundsOverride, options = {}) {
   cancelMainWindowHibernate();
   ensureSettingsLoaded();
@@ -7690,12 +7782,7 @@ function createWindow(boundsOverride, options = {}) {
     }
   });
   if (!options.previousWindow) win.webContents.on('before-input-event', handleZoomShortcut);
-  // The dock's own windows would otherwise keep the process alive after the
-  // last real window closes, which window-all-closed relies on for quitting.
-  win.on('closed', () => {
-    if (quitRequested || mainWindowHibernated || process.platform === 'darwin') return;
-    if (BaseWindow.getAllWindows().every((other) => (edgeDockController?.owns(other) || notchController?.owns(other)))) app.quit();
-  });
+  win.on('closed', quitIfOnlyAuxiliaryWindows);
   win.on('show', () => syncPluginWindowVisibility(win));
   win.on('hide', () => syncPluginWindowVisibility(win));
   win.on('minimize', () => syncPluginWindowVisibility(win));
@@ -7969,11 +8056,13 @@ function createDashboardWindow() {
   win.on('closed', () => {
     clearTimeout(boundsTimer);
     if (dashboardWindow === win) {
+      contextBarHost?.invalidate();
       dashboardWindow = null;
       dashboardWindowReady = false;
       dashboardLiveRatesSent = null;
       pendingDashboardWindowBounds = null;
       updateDesktopLiveRate();
+      if (contextBarHost && (!mainWindow || mainWindow.isDestroyed())) quitIfOnlyAuxiliaryWindows();
     }
   });
   win.loadFile(path.join(__dirname, 'renderer', 'dashboard', 'dashboard.html'))
@@ -8152,6 +8241,7 @@ app.whenReady().then(() => {
     return;
   }
   ensureSettingsLoaded();
+  if (process.platform === 'win32') installContextBar();
   powerMonitor.on('lock-screen', suspendScreenUi);
   powerMonitor.on('unlock-screen', resumeScreenUi);
   void sessionProxy.apply();
@@ -8440,6 +8530,8 @@ app.whenReady().then(() => {
   // pausing the session archive must not be reported done while the worker can
   // still capture under the old value.
   ipcMain.handle('settings:update', async (event, patch) => {
+    const editsLocalSource = Object.hasOwn(patch, 'codexContextBar') || Object.hasOwn(patch, 'customScanPaths');
+    if (editsLocalSource) assertContextBarSettings(event, patch);
     const finishPluginChange = await pluginRuntime?.beforeSettingsChange(event, patch);
     assertPluginSkinRequest(event, patch);
     const contentRuntime = getSyncContentRuntime();
@@ -8448,6 +8540,7 @@ app.whenReady().then(() => {
     const settingsIdentity = contentRuntime.status().identity;
     await contentRuntime.publishPatch(patch, patch?.syncContentBase);
     if (sharedEdit && settingsIdentity !== contentRuntime.status().identity) throw new Error('hub_changed');
+    if (editsLocalSource) assertContextBarSettings(event, patch);
     assertPluginSkinRequest(event, patch);
     let dotsVisibilityApplied = Promise.resolve();
     applySettingsPatch(patch, (refresh) => { dotsVisibilityApplied = refresh; });
@@ -8503,6 +8596,9 @@ app.whenReady().then(() => {
     const previousProxyKey = JSON.stringify([settings.proxyUrl || '', settings.noProxy || '']);
     const normalizedCurrency = patch.currency !== undefined ? normalizeCurrency(patch.currency, settings.currency) : normalizeCurrency(settings.currency);
     const normalizedPatch = { ...patch, currency: normalizedCurrency };
+    if (Object.hasOwn(patch, 'codexContextBar')) {
+      normalizedPatch.codexContextBar = normalizeContextBar(patch.codexContextBar);
+    }
     delete normalizedPatch.antigravityLocalLimitsEnabled;
     // Only Cursor's explicit account lifecycle can assign manual ownership.
     delete normalizedPatch.cursorManualAccountIds;
@@ -8794,6 +8890,7 @@ app.whenReady().then(() => {
       throw error;
     }
     contentRuntime.invalidate();
+    if (settings.codexContextBar?.enabled || previousSettingsState.codexContextBar?.enabled) syncContextBar();
     const receiverPermissionChanged = settings.hubSyncSessionTitles !== previousSettingsState.hubSyncSessionTitles;
     if (receiverPermissionChanged) contentRuntime.receiverPermissionChanged(settings.hubSyncSessionTitles);
     // A worker-hosted transform holds its own copy of the settings it reads.
@@ -9177,16 +9274,23 @@ app.whenReady().then(() => {
         modelAliases, { grouping: modelAliasGrouping })
     ]));
   });
-  ipcMain.handle('session:getDetail', (_event, args) => {
+  ipcMain.handle('session:getDetail', (event, args) => {
     const { client, sessionId, period, sessionCost, reasonixSessionRef, snapshotSource } = args || {};
-    if (snapshotSource != null && snapshotSource !== hubModeGeneration) return null;
-    return readSessionDetailForPlatform({
+    if (snapshotSource != null && snapshotSource !== hubModeGeneration) {
+      if (settings.codexContextBar?.enabled) contextBarHost?.forget(event);
+      return null;
+    }
+    const read = verify => readSessionDetailForPlatform({
       client, sessionId, period, sessionCost, reasonixSessionRef,
       customScanPaths: client === 'codex' || client === 'antigravity'
         ? { [client]: settings?.customScanPaths?.[client] } : undefined
     }, {
+      ...(verify ? { workerPath: require.resolve('./contextBar/detailWorker') } : {}),
       lookupModelPricing, getPricingRevision: () => pricingFingerprint({ pricingPath: customPricingPath() })
     });
+    return settings.codexContextBar?.enabled && contextBarHost
+      ? contextBarHost.readDetail(event, { client, sessionId, snapshotSource }, read)
+      : read(false);
   });
   ipcMain.handle('stream:status', () => ({ connected: streamConnected, mode, ...(streamFailure || {}) }));
   ipcMain.handle('serviceStatus:get', (_event, options) => serviceStatusClient.getServiceStatus({
@@ -9492,7 +9596,7 @@ app.whenReady().then(() => {
     const action = activateWindowAction({
       mainWindow,
       windows: BaseWindow.getAllWindows(),
-      isDockOwned: (win) => Boolean(edgeDockController?.owns(win) || notchController?.owns(win))
+      isDockOwned: (win) => Boolean(edgeDockController?.owns(win) || notchController?.owns(win) || contextBarHost?.owns(win))
     });
     if (action === 'focusWindow') focusExistingWindow();
     else if (action === 'createWindow') {
@@ -9527,6 +9631,7 @@ app.whenReady().then(() => {
           settings.pluginStates = normalizePluginStates(settings.pluginStates);
           saveSettings({ throwOnError: true });
           if (Object.hasOwn(patch, 'macGlassFollowSystem') || Object.hasOwn(patch, 'themeColors')) applyNativeMaterial();
+          if (settings.codexContextBar?.enabled) syncContextBar();
           if (Object.hasOwn(patch, 'trayContent') || Object.hasOwn(patch, 'trayCustomLayout')) updateTrayDisplay();
           pushSettingsToRenderer();
         },
@@ -9610,6 +9715,8 @@ app.on('render-process-gone', (_event, contents, details) => {
   if (mainWindow && contents === mainWindow.webContents) lastRendererStatsFingerprint = null;
   if (quitRequested || details.reason === 'clean-exit') return;
   if (!contents || contents.isDestroyed()) return;
+  if (contextBarHost?.owns(BrowserWindow.fromWebContents(contents))) return;
+  if (dashboardWindow && contents === dashboardWindow.webContents) contextBarHost?.invalidate();
   const reloadAt = rendererCrashReloadAt.get(contents.id) || 0;
   if (Date.now() - reloadAt < 30_000) return;
   rendererCrashReloadAt.set(contents.id, Date.now());
@@ -9643,7 +9750,7 @@ app.on('before-quit', () => {
   releaseStationarySpace();
   clearTimeout(notchRateTimer);
   electronWorkbuddyLocalAuth.dispose();
-  if (skipForcedQuit) { disposePluginRuntime(); return; }
+  if (skipForcedQuit) { syncContextBar(); disposePluginRuntime(); return; }
   performQuit();
 });
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {

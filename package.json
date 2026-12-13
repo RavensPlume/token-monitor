@@ -18,6 +18,7 @@
     "test:coverage": "c8 npm test",
     "build:mac-widget": "node scripts/build-macos-widget.js",
     "build:windows-dock": "node scripts/build-windows-dock.js",
+    "build:windows-context": "node scripts/build-windows-context.js",
     "dev:mac-widget": "node scripts/dev-macos-widget.js",
     "verify:mac:widget-app": "node scripts/verify-macos-widget-app.js",
     "sync:worker": "node scripts/sync-worker-shared.js",
@@ -105,6 +106,10 @@
         {
           "from": "build/windows-dock/TokenMonitor.DockBackdrop.exe",
           "to": "windows-dock/TokenMonitor.DockBackdrop.exe"
+        },
+        {
+          "from": "build/windows-context/TokenMonitor.Context.exe",
+          "to": "windows-context/TokenMonitor.Context.exe"
         }
       ],
       "target": [
@@ -193,6 +198,7 @@
     "chokidar-macos": "npm:chokidar@4.0.3",
     "dotenv": "^17.4.2",
     "electron-updater": "6.8.12",
+    "gpt-tokenizer": "4.1.2",
     "image-size": "^2.0.4",
     "koffi": "^3.5.0",
     "markdown-it": "^15.0.3",
