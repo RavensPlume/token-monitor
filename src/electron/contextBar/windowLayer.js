@@ -9,6 +9,12 @@ function windows() {
   const koffi = require('koffi');
   const user = koffi.load('user32.dll');
   const dwm = koffi.load('dwmapi.dll');
+  const gdi = koffi.load('gdi32.dll');
+  const getRegion = user.func('int __stdcall GetWindowRgn(uintptr_t h, uintptr_t region)');
+  const getRect = user.func('int __stdcall GetWindowRect(uintptr_t h, void *rect)');
+  const createRegion = gdi.func('uintptr_t __stdcall CreateRectRgn(int left, int top, int right, int bottom)');
+  const rectInRegion = gdi.func('int __stdcall RectInRegion(uintptr_t region, void *rect)');
+  const deleteRegion = gdi.func('int __stdcall DeleteObject(uintptr_t region)');
   const previous = user.func('uintptr_t __stdcall GetWindow(uintptr_t h, uint32_t command)');
   const owner = user.func('uint32_t __stdcall GetWindowThreadProcessId(uintptr_t h, _Out_ uint32_t *pid)');
   const visible = user.func('int __stdcall IsWindowVisible(uintptr_t h)');
@@ -40,6 +46,28 @@ function windows() {
       if (attribute(h, 9, buffer, 16) !== 0) throw Error('Unknown frame');
       return { left: buffer.readInt32LE(0), top: buffer.readInt32LE(4),
         right: buffer.readInt32LE(8), bottom: buffer.readInt32LE(12) };
+    },
+    // A capture overlay may span the screen but draw only a border or a
+    // widget. Window regions use the window origin, including resize borders,
+    // not the DWM visible frame. No region or a failed query keeps the box.
+    /** @param {number} h @param {number} left @param {number} top @param {number} right @param {number} bottom */
+    intersects(h, left, top, right, bottom) {
+      const region = createRegion(0, 0, 0, 0);
+      if (!region) return true;
+      try {
+        const kind = getRegion(h, region);
+        if (kind === 1) return false; // NULLREGION
+        if ((kind !== 2 && kind !== 3) || !getRect(h, buffer)) return true;
+        const x = buffer.readInt32LE(0), y = buffer.readInt32LE(4);
+        if (left < x || top < y || right > buffer.readInt32LE(8) || bottom > buffer.readInt32LE(12)) return true;
+        buffer.writeInt32LE(left - x, 0);
+        buffer.writeInt32LE(top - y, 4);
+        buffer.writeInt32LE(right - x, 8);
+        buffer.writeInt32LE(bottom - y, 12);
+        return rectInRegion(region, buffer) !== 0;
+      } finally {
+        deleteRegion(region);
+      }
     },
     /** @param {number} h @param {number} after */
     insert: (h, after) => !!move(h, after, 0, 0, 0, 0, 0x10 | 0x01 | 0x02 | 0x0200) // no activate/move/size/owner change
@@ -107,6 +135,7 @@ function createWindowLayer(os = windows()) {
           const left = Math.max(r.left, b.left), top = Math.max(r.top, b.top);
           const right = Math.min(r.right, b.right), bottom = Math.min(r.bottom, b.bottom);
           if (left >= right || top >= bottom) { remaining.push(r); continue; }
+          if (os.intersects?.(h, left, top, right, bottom) === false) { remaining.push(r); continue; }
           if (partial) return false;
           if (top > r.top) remaining.push({ ...r, bottom: top });
           if (bottom < r.bottom) remaining.push({ ...r, top: bottom });

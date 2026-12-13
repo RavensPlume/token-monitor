@@ -75,6 +75,88 @@ test('two windows can jointly cover the entire painted area', () => {
   assert.equal(layer.clear(frame, area, [44], false), true);
 });
 
+test('a recording overlay with a hole over the strip and card does not block either surface', () => {
+  const { s, layer } = fixture();
+  const popup = { x: 100, y: 100, width: 344, height: 376 };
+  s.intersects = (h, left, top, right, bottom) => h !== 33 || (right > 750 && top < 60);
+  assert.ok(layer.clear(frame, area, [], true));
+  assert.ok(layer.clear(frame, area, [], false));
+  assert.ok(layer.clear(frame, popup, [], true));
+  // A real widget on that same overlay must still block a card at its edge.
+  assert.equal(layer.clear(frame, { x: 407, y: 59, width: 344, height: 376 }, [], true), false);
+  s.order = [33, 44, 22];
+  assert.equal(layer.clear(frame, area, [], true), false);
+  assert.equal(layer.clear(frame, area, [], false), false);
+});
+
+test('inconclusive window region data keeps the conservative rectangular fallback', () => {
+  const { s, layer } = fixture();
+  s.intersects = () => undefined;
+  assert.equal(layer.clear(frame, area, [], true), false);
+  s.intersects = () => { throw Error('window disappeared'); };
+  assert.equal(layer.clear(frame, area, [], true), false);
+});
+
+test('Windows region checks use the window origin, not the DWM frame or the primary monitor', {
+  skip: process.platform !== 'win32'
+}, t => {
+  // Use real GDI regions with synthetic windows. No desktop handles are used.
+  const koffi = require('koffi');
+  const gdi = koffi.load('gdi32.dll');
+  const setRect = gdi.func('int __stdcall SetRectRgn(uintptr_t h, int l, int t, int r, int b)');
+  const create = gdi.func('uintptr_t __stdcall CreateRectRgn(int a, int b, int c, int d)');
+  const combine = gdi.func('int __stdcall CombineRgn(uintptr_t dest, uintptr_t a, uintptr_t b, int mode)');
+  const release = gdi.func('int __stdcall DeleteObject(uintptr_t region)');
+  let kind = 2, edge = 110, rectAvailable = true;
+  function write(out, values) {
+    values.forEach((v, i) => out.writeInt32LE(v, i * 4));
+    return 1;
+  }
+  const api = {
+    GetWindow: h => h === 22 ? 33 : 0,
+    GetWindowThreadProcessId: (h, id) => { id[0] = 11; return 1; },
+    GetWindowLongW: () => 0, IsWindowVisible: () => 1, IsIconic: () => 0,
+    DwmGetWindowAttribute: (h, key, out) => {
+      write(out, key === 14 ? [0] : [-800, 0, 0, 600]);
+      return 0;
+    },
+    GetWindowRect: (h, out) => rectAvailable ? write(out, [-810, -8, 10, 608]) : 0,
+    GetWindowRgn: (h, region) => {
+      if (!kind) return 0;
+      if (kind === 3) {
+        const hole = create(10, 10, 810, 606);
+        try {
+          assert.ok(setRect(region, 0, 0, 820, 616));
+          return combine(region, region, hole, 4); // RGN_DIFF
+        } finally {
+          release(hole);
+        }
+      }
+      assert.ok(setRect(region, 0, 507, edge, 509));
+      return kind;
+    }
+  };
+  const fake = { func: signature => api[signature.match(/(\w+)\(/)[1]] };
+  t.mock.method(koffi, 'load', name => name === 'gdi32.dll' ? gdi : fake);
+  const layer = createWindowLayer();
+  const shifted = { ...frame, rect: { ...frame.rect, x: -800 } };
+  const probe = { ...area, x: -700 };
+  assert.equal(layer.clear(shifted, probe, [], true), true);
+  edge = 111; // Just one pixel into the strip.
+  assert.equal(layer.clear(shifted, probe, [], true), false);
+  kind = 3; // A border around the entire capture window.
+  assert.equal(layer.clear(shifted, probe, [], true), true);
+  assert.equal(layer.clear(shifted, { ...probe, y: 1 }, [], true), false);
+  kind = 1; // NULLREGION
+  assert.equal(layer.clear(shifted, probe, [], true), true);
+  kind = 0; // No region or an error.
+  assert.equal(layer.clear(shifted, probe, [], true), false);
+  rectAvailable = false;
+  kind = 2;
+  edge = 110;
+  assert.equal(layer.clear(shifted, probe, [], true), false);
+});
+
 test('a hover panel is below other programs and immediately above the strip', () => {
   const { s, win, layer } = fixture();
   s.order = [33, 55, 22, 66];
