@@ -77,7 +77,7 @@ function dashboardWindowFixture(platform = 'win32', settings = {}) {
   }
   const context = vm.createContext({
     dashboardWindow: null, dashboardWindowReady: false, mainWindow: null, lastRendererStatsFingerprint: null,
-    pendingDashboardWindowBounds: null,
+    pendingDashboardWindowBounds: null, pluginRuntime: null,
     BrowserWindow: Window, process: { platform }, path, __dirname: path.join(rootDir, 'src', 'electron'),
     screen: {
       getDisplayMatching: ({ x }) => displays.findLast(({ workArea }) => x >= workArea.x) || displays[0],
@@ -3341,10 +3341,12 @@ test('dashboard groups subagent hierarchies and review groups in Work Panel, Top
   const detailCalls = [];
   const drawerTitle = { textContent: '' };
   const drawerSubtitle = { textContent: '' };
+  const backButton = { textContent: '← Main Task' };
   const drawerBody = {
     innerHTML: '',
     listeners: new Map(),
     addEventListener(type, fn) { this.listeners.set(type, fn); },
+    querySelector: selector => selector === ':scope > .dash-drawer-back' ? backButton : null,
     querySelectorAll: () => []
   };
   const workPanel = { innerHTML: '', querySelectorAll: () => [], contains: () => false };
@@ -3618,7 +3620,8 @@ test('dashboard groups subagent hierarchies and review groups in Work Panel, Top
   // Toggling sessionTitlesEnabled: false while viewing drilled-in member redacts both returnToGroup Back button and returned group drawer
   context.__settingsHandler({ sessionTitlesEnabled: false });
   assert.doesNotMatch(drawerTitle.textContent, /Child Helper/);
-  assert.doesNotMatch(drawerBody.innerHTML, /Main Task/);
+  assert.doesNotMatch(backButton.textContent, /Main Task/);
+  assert.doesNotMatch(context.state.drawer.detailBaseGrid, /Main Task/);
   drawerClick({ target: { closest: (sel) => (sel.includes('dash-drawer-back') ? {} : null) } });
   assert.equal(drawerBody.scrollTop, 320);
   assert.doesNotMatch(drawerBody.innerHTML, /Child Helper/);
@@ -3866,7 +3869,7 @@ test('dashboard Trends and device selector recover to All Devices when selected 
   assert.doesNotMatch(deviceMenu.innerHTML, /100%/);
 });
 
-test('dashboard open group drawer revalidates member ownership on click and preserves redacted Back title across delayed detail responses', async () => {
+function groupDrawerFixture() {
   const js = read('src', 'electron', 'renderer', 'dashboard', 'dashboard.js');
   const dashboardModel = require('../../src/electron/renderer/dashboard/dashboardModel');
   const { projectSessionDeviceStats } = require('../../src/electron/sessionDeviceSources');
@@ -3878,10 +3881,13 @@ test('dashboard open group drawer revalidates member ownership on click and pres
   let statsHandler = null;
   const drawerTitle = { textContent: '' };
   const drawerSubtitle = { textContent: '' };
+  const backButton = { textContent: '← Main Task' };
   const drawerBody = {
+    lastElementChild: { isConnected: true },
     innerHTML: '',
     listeners: new Map(),
     addEventListener(type, fn) { this.listeners.set(type, fn); },
+    querySelector: selector => selector === ':scope > .dash-drawer-back' ? backButton : null,
     querySelectorAll: () => []
   };
 
@@ -3996,6 +4002,59 @@ test('dashboard open group drawer revalidates member ownership on click and pres
     + js.slice(js.indexOf('els.drawerBody?.addEventListener?.'), js.indexOf("\nwindow.addEventListener('keydown'"));
   vm.runInNewContext(slice, context);
 
+  let nativeData = null;
+  context.window.TokenMonitorDashboardSessionPlugins = require('../../src/electron/renderer/dashboard/sessionPlugins');
+  context.state.sessionPlugins = {
+    show(anchor, getData) {
+      assert.equal(anchor, drawerBody.lastElementChild);
+      this.getData = getData;
+      this.refresh();
+    },
+    refresh() { nativeData = this.getData?.() ?? null; },
+    clear() { this.getData = null; nativeData = null; }
+  };
+  return {
+    context, dashboardModel, projectSessionDeviceStats, nowIso, detailCalls, settingsHandler, statsHandler,
+    singleLocalGroupStats, drawerSubtitle, drawerBody, backButton, data: () => nativeData,
+    resolveDelayedDetail: detail => resolveDelayedDetail(detail)
+  };
+}
+
+test('dashboard session extensions follow the latest local selection and ignore stale results', async () => {
+  const { context, data, settingsHandler } = groupDrawerFixture();
+  const detailCalls = [], pending = new Map();
+  context.window.tokenMonitor.getSessionDetail = ({ sessionId }) => {
+    detailCalls.push(sessionId);
+    return new Promise(resolve => pending.set(sessionId, resolve));
+  };
+  const open = (sessionId, deviceId = 'mac-local') => context.openDrawer({
+    kind: 'session', session: { client: 'codex', sessionId, sourceDevice: { deviceId } }
+  });
+  open('B', 'linux-remote');
+  assert.equal(detailCalls.length, 0);
+  open('A');
+  open('B');
+  assert.deepEqual(detailCalls, ['A', 'B']);
+  for (const sessionId of ['B', 'A']) {
+    pending.get(sessionId)({ found: true, exchanges: [{ promptPreview: sessionId }] });
+    await Promise.resolve();
+    assert.equal(data().rows[0].title, 'B');
+  }
+  context.syncOpenSessionDrawer('today', {
+    'codex:B': { sourceDevice: { deviceId: 'linux-remote' } }
+  }, context.state.stats.snapshot);
+  assert.equal(data(), null);
+  settingsHandler({ sessionTitlesEnabled: false });
+  settingsHandler({ sessionTitlesEnabled: true });
+  assert.equal(data(), null, 'a title change must not restore a revoked selection');
+  open('B', 'linux-remote');
+  assert.equal(data(), null);
+  assert.deepEqual(detailCalls, ['A', 'B']);
+});
+
+test('dashboard open group drawer revalidates member ownership on click and preserves redacted Back title across delayed detail responses', async () => {
+  const { context, dashboardModel, projectSessionDeviceStats, nowIso, detailCalls, settingsHandler, statsHandler,
+    singleLocalGroupStats, drawerSubtitle, drawerBody, backButton, data, resolveDelayedDetail } = groupDrawerFixture();
   // Case A: open group drawer with confirmed local child, then push same-Hub collision snapshot;
   // clicking child inside the still-open drawer must NOT read local detail or show MacBook.
   const initialSessions = dashboardModel.buildSessionList({
@@ -4046,6 +4105,7 @@ test('dashboard open group drawer revalidates member ownership on click and pres
   const childIdx = groupRow.groupRows.findIndex((r) => r.sessionId === 'c1');
   drawerClick({ target: { closest: (sel) => (sel.includes('data-drawer-member-idx') ? { dataset: { drawerMemberIdx: String(childIdx) } } : null) } });
   assert.equal(detailCalls.length, 0, 'member click in still-open group drawer must revalidate against collided snapshot');
+  assert.equal(data(), null);
   assert.doesNotMatch(drawerSubtitle.textContent, /MacBook/);
 
   // Case B: confirm local child detail load held in flight; hiding session titles must stay redacted
@@ -4065,18 +4125,27 @@ test('dashboard open group drawer revalidates member ownership on click and pres
   assert.match(drawerBody.innerHTML, /Main Task/);
 
   settingsHandler({ sessionTitlesEnabled: false });
-  assert.doesNotMatch(drawerBody.innerHTML, /Main Task/, 'Back button must redact parent title immediately');
-  assert.match(drawerBody.innerHTML, /← Repo/);
+  assert.equal(backButton.textContent, '← Repo', 'Back button must redact parent title immediately');
 
   resolveDelayedDetail({
     found: true,
     totals: { totalTokens: 800, costUsd: 0.4 },
-    exchanges: [{ tokens: { input: 100, cacheRead: 600, cacheWrite: 0, output: 100, total: 800 } }]
+    exchanges: [{ promptPreview: 'PRIVATE_PROMPT', tokens: { input: 100, cacheRead: 600, cacheWrite: 0, output: 100, total: 800 } }]
   });
   await new Promise((r) => setTimeout(r, 0));
   assert.match(drawerBody.innerHTML, /dashboard\.anatomy\.title/, 'delayed detail response still renders anatomy');
   assert.doesNotMatch(drawerBody.innerHTML, /Main Task/, 'delayed detail response must not restore redacted Back button title');
   assert.match(drawerBody.innerHTML, /← Repo/);
+  assert.equal(data().rows[0].title, null);
+  settingsHandler({ sessionTitlesEnabled: true });
+  assert.equal(data().rows[0].title, 'PRIVATE_PROMPT');
+  settingsHandler({ sessionTitlesEnabled: false });
+  assert.doesNotMatch(JSON.stringify(data()), /PRIVATE_PROMPT/);
+  assert.equal(detailCalls.length, 1);
+  drawerClick({ target: { closest: sel => sel === '.dash-drawer-back' ? backButton : null } });
+  assert.equal(context.state.drawer.session.sessionGroup, freshGroup.sessionGroup);
+  assert.equal(data(), null);
+  assert.doesNotMatch(drawerBody.innerHTML, /PRIVATE_PROMPT|Main Task|Child Task/);
 
   // Case C: stale remote member replaced by local session in a newer snapshot from the same Hub
   // must NOT relabel the stale remote row as local or read local transcript detail

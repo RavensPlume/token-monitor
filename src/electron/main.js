@@ -7965,6 +7965,9 @@ function createDashboardWindow() {
   };
   win.on('show', sendLiveRatesOnReveal);
   win.on('restore', sendLiveRatesOnReveal);
+  for (const event of ['show', 'restore', 'hide', 'minimize']) {
+    win.on(event, () => pluginRuntime?.refreshWindowVisibility(win));
+  }
   win.on('close', () => persistDashboardWindowBounds(win));
   win.on('closed', () => {
     clearTimeout(boundsTimer);
@@ -9177,11 +9180,16 @@ app.whenReady().then(() => {
         modelAliases, { grouping: modelAliasGrouping })
     ]));
   });
-  ipcMain.handle('session:getDetail', (_event, args) => {
+  ipcMain.handle('session:getDetail', (event, args) => {
     const { client, sessionId, period, sessionCost, reasonixSessionRef, snapshotSource } = args || {};
     if (snapshotSource != null && snapshotSource !== hubModeGeneration) return null;
     return readSessionDetailForPlatform({
       client, sessionId, period, sessionCost, reasonixSessionRef,
+      ...(client === 'codex' && settings.pluginsEnabled && pluginRuntime?.manager.active('session-turns') &&
+        dashboardWindow && !dashboardWindow.isDestroyed() && event.sender === dashboardWindow.webContents &&
+        event.senderFrame && event.senderFrame === event.sender.mainFrame && mode === 'local' && settings.hubMode === 'local'
+        ? { turnSources: require('../shared/codexTurnAttribution').turnSources(localDevice, settings.deviceId, sessionId) }
+        : {}),
       customScanPaths: client === 'codex' || client === 'antigravity'
         ? { [client]: settings?.customScanPaths?.[client] } : undefined
     }, {
@@ -9562,6 +9570,7 @@ app.whenReady().then(() => {
           loadSubscriptions: () => effectiveSubscriptions()
         },
         isMainSender: (event) => Boolean(mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents),
+        isDashboardSender: (event) => Boolean(dashboardWindow && !dashboardWindow.isDestroyed() && event.sender === dashboardWindow.webContents),
         surfaceContext: (event, surface) => surface === 'edgeDock' ? edgeDockController?.webSurface(event.sender) : surface === 'notch' ? notchController?.webSurface(event.sender) : null,
         isSurfaceSender: (event, surface) => {
           const win = BrowserWindow.fromWebContents(event.sender);

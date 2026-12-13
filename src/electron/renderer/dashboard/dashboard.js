@@ -199,8 +199,10 @@ const state = {
   streamConnected: false,
   statsMode: '',
   overview: null,
+  sessionPlugins: window.TokenMonitorDashboardSessionPlugins?.createSessionPlugins({ window, document, t }),
   drawer: null
 };
+window.addEventListener('unload', () => state.sessionPlugins?.dispose(), { once: true });
 
 let nativeMaterialState = glassRenderingApi?.normalizeNativeMaterialState?.()
   || { type: 'transparent', reducedTransparency: false, highContrast: false };
@@ -3441,6 +3443,7 @@ function closeDrawer({ restoreFocus = true } = {}) {
   const opener = state.drawer?.kind === 'subscription' ? state.drawer.opener : null;
   state.subscriptionColorPicker?.close();
   drawerRequestToken += 1;
+  state.sessionPlugins?.clear();
   state.drawer = null;
   if (typeof els.drawer?.hidePopover === 'function' && els.drawer.matches?.(':popover-open')) {
     try { els.drawer.hidePopover(); } catch (_) {}
@@ -3580,6 +3583,12 @@ function loadSessionDrawerDetail(s, token, baseGrid) {
       : baseGrid;
     els.drawerBody.innerHTML = currentBaseGrid + drawerTokenComposition(anatomy?.segments);
     applySwatchColors(els.drawerBody);
+    state.sessionPlugins?.show(els.drawerBody.lastElementChild, () =>
+      window.TokenMonitorDashboardSessionPlugins.projectSessionDetail(detail, {
+        showTitles: state.settings?.sessionTitlesEnabled !== false,
+        locale: state.locale,
+        formatCost
+      }));
   }).catch(() => {});
 }
 
@@ -3615,11 +3624,41 @@ function drawerTokenComposition(segments) {
   if (!segments?.length) return '';
   const ribbon = segments.map(seg => ribbonSegmentHtml(seg.key, seg.tokens)).join('');
   const parts = segments.map(seg =>
-    `<div class="dash-component"><span><i class="dash-bd-swatch dash-token-swatch kind-${seg.key}"></i>${escapeHtml(t(seg.labelKey))}</span>`
-    + `<span class="dash-bd-val">${escapeHtml(formatCompact(seg.tokens))}</span><span class="dash-bd-pct">${(100 * seg.share).toFixed(1)}%</span></div>`
+    `<div class="dash-component"><span><i class="dash-bd-swatch dash-token-swatch kind-${seg.key}"></i><span data-i18n="${escapeHtml(seg.labelKey)}">${escapeHtml(t(seg.labelKey))}</span></span>`
+    + `<span class="dash-bd-val" data-tokens="${Number(seg.tokens)}">${escapeHtml(formatCompact(seg.tokens))}</span><span class="dash-bd-pct">${(100 * seg.share).toFixed(1)}%</span></div>`
   ).join('');
-  return `<div class="dash-drawer-composition"><div class="dash-drawer-section-title">${escapeHtml(t('dashboard.anatomy.title'))}</div>`
+  return `<div class="dash-drawer-composition"><div class="dash-drawer-section-title" data-i18n="dashboard.anatomy.title">${escapeHtml(t('dashboard.anatomy.title'))}</div>`
     + `<div class="dash-ribbon" aria-hidden="true">${ribbon}</div>${parts}</div>`;
+}
+
+function sessionUsageSummary(session) {
+  return drawerUsageSummary(
+    formatCompact(session.totalTokens), formatCost(session.costUsd, session.unpricedTokens), [
+      [t('dashboard.sessions.context'), session.context ? `${session.context.percentUsed}%` : null],
+      [t('dashboard.sessions.cacheWarm'), session.promptCache
+        ? t('dashboard.sessions.cacheRemaining', { minutes: session.promptCache.minutes }) : null]
+    ]
+  );
+}
+
+// Keep the live drawer mounted. Reopening a detail would issue a second read.
+function refreshSessionSummary(drawer) {
+  if (drawer.groupMembers) {
+    openDrawer({ ...drawer, groupScrollTop: els.drawerBody.scrollTop });
+    return;
+  }
+  const summary = els.drawerBody.querySelector('.dash-usage-summary');
+  if (!summary || !drawer.detailBaseGrid) return;
+  const base = document.createElement('template');
+  base.innerHTML = drawer.detailBaseGrid;
+  base.content.querySelector('.dash-usage-summary').outerHTML = sessionUsageSummary(drawer.session);
+  drawer.detailBaseGrid = base.innerHTML;
+  for (const part of base.content.querySelector('.dash-usage-summary').children) {
+    summary.querySelector('.' + part.className)?.replaceWith(part.cloneNode(true));
+  }
+  for (const value of els.drawerBody.querySelectorAll('.dash-component .dash-bd-val[data-tokens]')) {
+    value.textContent = formatCompact(Number(value.dataset.tokens));
+  }
 }
 
 function drawerGroupMembers(session) {
@@ -3789,6 +3828,7 @@ function openDrawer(payload) {
   if (payload.kind === 'subscription') {
     payload = { ...payload, opener: subscriptionDrawerOpener() || (state.drawer?.kind === 'subscription' ? state.drawer.opener : null) };
   }
+  state.sessionPlugins?.clear();
   state.drawer = payload;
   const token = ++drawerRequestToken;
   if (!els.drawer) return;
@@ -3921,13 +3961,7 @@ function openDrawer(payload) {
     const backHtml = payload.returnToGroup
       ? `<button type="button" class="dash-drawer-back" data-drawer-back="true">← ${escapeHtml(payload.returnToGroup.title || payload.returnToGroup.projectLabel || payload.returnToGroup.clientLabel || '')}</button>`
       : '';
-    const baseGrid = backHtml + drawerUsageSummary(
-      formatCompact(effectiveSession.totalTokens), formatCost(effectiveSession.costUsd, effectiveSession.unpricedTokens), [
-        [t('dashboard.sessions.context'), effectiveSession.context ? `${effectiveSession.context.percentUsed}%` : null],
-        [t('dashboard.sessions.cacheWarm'), effectiveSession.promptCache
-          ? t('dashboard.sessions.cacheRemaining', { minutes: effectiveSession.promptCache.minutes }) : null]
-      ]
-    );
+    const baseGrid = backHtml + sessionUsageSummary(effectiveSession);
 
     if (isGroupSession) {
       state.drawer = {
@@ -4333,6 +4367,7 @@ function syncOpenSessionDrawer(periodKey, periodSessions, snapshot) {
     if (state.drawer.detailRequested === true) {
       if (typeof drawerRequestToken === 'number') drawerRequestToken += 1;
       if (typeof els !== 'undefined' && els?.drawerBody && typeof state.drawer.detailBaseGrid === 'string') {
+        state.sessionPlugins?.clear();
         els.drawerBody.innerHTML = state.drawer.detailBaseGrid;
       }
     }
@@ -4549,6 +4584,7 @@ function applyIncomingStats(nextStats, { expectedPushSeq = null, fromPush = fals
       if (state.drawer.detailRequested === true) {
         if (typeof drawerRequestToken === 'number') drawerRequestToken += 1;
         if (typeof els !== 'undefined' && els?.drawerBody && typeof state.drawer.detailBaseGrid === 'string') {
+          state.sessionPlugins?.clear();
           els.drawerBody.innerHTML = state.drawer.detailBaseGrid;
         }
         state.drawer = {
@@ -5382,6 +5418,8 @@ async function boot() {
 window.tokenMonitor.onSettingsPush?.((next) => {
   if (!next) return;
   const previousSettings = state.settings;
+  const previousLocale = state.locale;
+  const previousCurrency = state.currency;
   const prevHubMode = previousSettings?.hubMode;
   const prevHubUrl = previousSettings?.hubUrl;
   state.settings = { ...(state.settings || {}), ...next };
@@ -5399,6 +5437,13 @@ window.tokenMonitor.onSettingsPush?.((next) => {
   const previousReduceMotion = state.reduceMotion;
   applyAppearance(state.settings);
   let needsRender = destinationChanged;
+  // An open drawer formats token totals while applying the new language.
+  const previousUnits = state.compactTokenUnits;
+  const nextCompactTokenUnits = compactTokenApi.normalizeCompactTokenUnits(state.settings.compactTokenUnits);
+  if (state.compactTokenUnits !== nextCompactTokenUnits) {
+    state.compactTokenUnits = nextCompactTokenUnits;
+    needsRender = true;
+  }
   const nextLocale = i18n.resolveLocale(state.settings.locale || state.settings.language, navigator.languages);
   if (state.locale !== nextLocale) {
     state.locale = nextLocale;
@@ -5415,11 +5460,6 @@ window.tokenMonitor.onSettingsPush?.((next) => {
     }
     needsRender = true;
   }
-  const nextCompactTokenUnits = compactTokenApi.normalizeCompactTokenUnits(state.settings.compactTokenUnits);
-  if (state.compactTokenUnits !== nextCompactTokenUnits) {
-    state.compactTokenUnits = nextCompactTokenUnits;
-    needsRender = true;
-  }
   if (next.currencyRatesEffective && window.TokenMonitorCurrency?.configureRates) {
     window.TokenMonitorCurrency.configureRates(next.currencyRatesEffective);
     needsRender = true;
@@ -5427,6 +5467,11 @@ window.tokenMonitor.onSettingsPush?.((next) => {
   if (next.currency && state.currency !== next.currency) {
     state.currency = next.currency;
     needsRender = true;
+  }
+  if (state.drawer?.kind === 'session' && (previousLocale !== state.locale || previousUnits !== state.compactTokenUnits
+    || previousCurrency !== state.currency || (next.currencyRatesEffective &&
+      JSON.stringify(previousSettings?.currencyRatesEffective) !== JSON.stringify(next.currencyRatesEffective)))) {
+    refreshSessionSummary(state.drawer);
   }
   if (state.reduceMotion !== previousReduceMotion) needsRender = true;
   if ('subscriptions' in next || 'subscriptionsUpdatedAt' in next || 'subscriptionsOrphaned' in next) needsRender = true;
@@ -5518,13 +5563,13 @@ window.tokenMonitor.onSettingsPush?.((next) => {
         } : grp);
         const updateBackButtonLabel = (grp) => {
           if (!grp || !els.drawerBody) return;
-          const nextBackText = `← ${escapeHtml(grp.title || grp.projectLabel || grp.clientLabel || '')}`;
+          const nextBackText = `← ${grp.title || grp.projectLabel || grp.clientLabel || ''}`;
+          // Rebuilding the drawer would copy mounted plugin DOM without its lifecycle.
+          const back = els.drawerBody.querySelector(':scope > .dash-drawer-back');
+          if (back) back.textContent = nextBackText;
           const backPattern = /(<button[^>]*class="dash-drawer-back"[^>]*>)[\s\S]*?(<\/button>)/;
-          if (typeof els.drawerBody.innerHTML === 'string' && backPattern.test(els.drawerBody.innerHTML)) {
-            els.drawerBody.innerHTML = els.drawerBody.innerHTML.replace(backPattern, (_, open, close) => `${open}${nextBackText}${close}`);
-          }
-          if (typeof state.drawer.detailBaseGrid === 'string' && backPattern.test(state.drawer.detailBaseGrid)) {
-            state.drawer.detailBaseGrid = state.drawer.detailBaseGrid.replace(backPattern, (_, open, close) => `${open}${nextBackText}${close}`);
+          if (typeof state.drawer.detailBaseGrid === 'string') {
+            state.drawer.detailBaseGrid = state.drawer.detailBaseGrid.replace(backPattern, (_, open, close) => `${open}${escapeHtml(nextBackText)}${close}`);
           }
         };
         if (next.sessionTitlesEnabled === false) {
@@ -5583,6 +5628,14 @@ window.tokenMonitor.onSettingsPush?.((next) => {
       }
     }
     needsRender = true;
+  }
+  if (previousLocale !== state.locale || previousCurrency !== state.currency
+    || (next.currencyRatesEffective && JSON.stringify(previousSettings?.currencyRatesEffective) !== JSON.stringify(next.currencyRatesEffective))
+    || (previousSettings?.sessionTitlesEnabled === false) !== (state.settings.sessionTitlesEnabled === false)) {
+    state.sessionPlugins?.refresh({
+      keepMounted: previousLocale !== state.locale
+        && (previousSettings?.sessionTitlesEnabled === false) === (state.settings.sessionTitlesEnabled === false)
+    });
   }
   if (typeof syncDashboardSettings === 'function') syncDashboardSettings(state.settings);
   if (next.liveTokenRateScope !== undefined && next.liveTokenRateScope !== previousSettings?.liveTokenRateScope) needsRender = true;

@@ -22,6 +22,21 @@ const codexTurn = JSON.stringify({ type: 'event_msg', payload: {
   type: 'token_count', info: { last_token_usage: { input_tokens: 100, cached_input_tokens: 80, output_tokens: 10 } }
 } });
 
+test('local Codex detail totals advance 33, 33, 66 for a limits-only change between paid requests', t => {
+  const {file,args}=transcript(t);
+  const usage={input_tokens:30,cached_input_tokens:5,output_tokens:3,total_tokens:33};
+  const record=request_id=>JSON.stringify({type:'token_usage_record',payload:{request_id,usage}})+'\n';
+  const count=(total_tokens,used_percent)=>JSON.stringify({type:'event_msg',payload:{type:'token_count',
+    info:{last_token_usage:usage,total_token_usage:{total_tokens}},rate_limits:{primary:{used_percent}}}})+'\n';
+  const observed=[];
+  for(const input of [record('first')+count(33,1),count(33,2),record('second')+count(66,2)]){
+    fs.appendFileSync(file,input);
+    const {totals}=readSessionDetail(args);
+    observed.push([totals.totalTokens,totals.turnCount,totals.costUsd]);
+  }
+  assert.deepEqual(observed,[[33,1,1],[33,1,1],[66,2,1]]);
+});
+
 function promptOf(client, text) {
   if (client === 'codex') return JSON.stringify({ type: 'event_msg', payload: { type: 'user_message', message: text } });
   if (client === 'claude') return JSON.stringify({ type: 'user', message: { content: text } });

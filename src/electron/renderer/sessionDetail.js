@@ -68,7 +68,7 @@
     const sortBy = options.sortBy === 'tokens' ? 'tokens' : 'time';
     const exchanges = (detail && detail.exchanges) || [];
     const occurrences = new Map();
-    const rows = exchanges.map((ex) => {
+    const rows = exchanges.map((ex, index) => {
       // Appending replies or changing display order must not change identity.
       // Disambiguate repeated prompts in transcript order, including missing times.
       const identity = JSON.stringify([ex.startedAt || '', ex.promptPreview || '']);
@@ -82,6 +82,8 @@
         toolCount > 0 ? `${toolCount} tool${toolCount === 1 ? '' : 's'}` : ''
       ].filter(Boolean);
       return {
+        // The Dashboard needs the original availability and price after sorting.
+        ...(options.includeSourceIndex ? { sourceIndex: index } : {}),
         key: `exchange:${identity}:${occurrence}`,
         isPrompt: Boolean(ex.promptPreview),
         title: ex.promptPreview ? ex.promptPreview : '(session start)',

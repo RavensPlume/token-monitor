@@ -203,13 +203,144 @@ function codexToolName(payload) {
   return payload.name || payload.tool_name || payload.tool || '';
 }
 
-function parseCodexTranscriptData(lines) {
+// token_count also reports quota changes. A new response receipt or an
+// increasing cumulative count outweighs coincidentally identical token costs.
+function codexUsageKey(usage) {
+  if (!usage) return '';
+  const counts = ['input_tokens', 'output_tokens', 'cached_input_tokens', 'reasoning_output_tokens',
+    'cache_write_input_tokens', 'total_tokens'].map(key => usage[key] ?? null);
+  if (counts[0] == null || counts[1] == null ||
+      counts.some(n => n != null && (!Number.isSafeInteger(n) || n < 0))) return '';
+  return JSON.stringify(counts);
+}
+
+function codexUsageTracker() {
+  const seen = new Map();
+  let checkpoint = null;
+  let pending = null, unpaired = '', previous = '', cumulative = null;
+  let model = '', provisional = null, delayed = null;
+  let responseSinceCount = false;
+  function remember(id,key,total) {
+    if (seen.size >= 4096 && !seen.has(id)) seen.delete(seen.keys().next().value);
+    seen.set(id,{key,total});
+  }
+  function boundary() {
+    pending = null;
+    unpaired = '';
+    provisional = null;
+    delayed = null;
+    responseSinceCount = false;
+    return true;
+  }
+  function observe(record) {
+    const p = record.payload || {};
+    if (record.type === 'turn_context' && typeof p.model === 'string') {
+      const changed = model && model !== p.model;
+      model = p.model;
+      if (changed) return boundary();
+    }
+    if (record.type === 'session_meta') {
+      seen.clear();
+      checkpoint = null;
+      previous = '';
+      cumulative = null;
+      return boundary();
+    }
+    if (record.type === 'compacted' || (record.type === 'event_msg' &&
+        ['thread_rolled_back','context_compacted','thread_truncated','task_started','turn_aborted','task_complete'].includes(p.type))) {
+      return boundary();
+    }
+    if (record.type === 'response_item' && (p.role === 'assistant' ||
+        ['function_call','custom_tool_call','tool_search_call'].includes(p.type))) {
+      responseSinceCount = true;
+      provisional = null;
+    }
+    if (record.type === 'response_item' || (record.type === 'event_msg' && p.type === 'user_message')) {
+      unpaired = '';
+      delayed = null;
+    }
+    if (record.type === 'token_usage_record') {
+      const key = codexUsageKey(p.usage);
+      const id = p.request_id;
+      if (key && typeof id === 'string' && id && id.length <= 512) {
+        if (delayed?.key === key && !seen.has(id)) {
+          const event = delayed.event;
+          remember(id,key,cumulative);
+          provisional = {id,key};
+          delayed = pending = null;
+          unpaired = '';
+          responseSinceCount = false;
+          return event;
+        }
+        if (unpaired === key && !seen.has(id)) {
+          remember(id,key,cumulative);
+          unpaired = '';
+          pending = null;
+        } else pending = { id, key };
+      } else pending = null;
+    }
+    return false;
+  }
+  function classifyUsage(payload,event) {
+    const {info} = payload;
+    delayed = null;
+    const key = codexUsageKey(info.last_token_usage);
+    const total = info.total_token_usage?.total_tokens;
+    const now = Number.isSafeInteger(total) && total > 0 ? total : null;
+    const receipt = pending?.key === key ? pending : null;
+    // A timestamped replay can follow a tool call. Only a fresh receipt
+    // overrides that checkpoint. A later equal-cost archive entry is valid.
+    const { timestamp, tokens } = event;
+    const totals = info.total_token_usage;
+    const nextCheckpoint = now && typeof timestamp === 'string' && timestamp
+      ? [timestamp, now, num(totals.input_tokens), num(totals.cached_input_tokens),
+        num(totals.output_tokens), num(totals.reasoning_output_tokens),
+        tokens.input, tokens.cacheRead, tokens.output, tokens.reasoning].join(':')
+      : null;
+    const sameCheckpoint = nextCheckpoint !== null && checkpoint === nextCheckpoint;
+    checkpoint = nextCheckpoint;
+    const repeated = !!key && previous === key && now != null && now === cumulative;
+    if (provisional?.key === key && (!receipt || receipt.id === provisional.id) &&
+        now != null && cumulative != null && now - cumulative === info.last_token_usage.total_tokens) {
+      remember(provisional.id,key,now);
+      cumulative = now;
+      provisional = pending = null;
+      return 'repeat';
+    }
+    if (receipt) {
+      pending = null;
+      unpaired = '';
+      const prior = seen.get(receipt.id);
+      if (prior?.key === key && (now == null || now === prior.total || now === cumulative)) return 'repeat';
+      // The receipt proves a real request even if the following limit
+      // event repeats the old total. Pair the eventual increment with it.
+      provisional = repeated ? receipt : null;
+      remember(receipt.id,key,now);
+    } else if (sameCheckpoint || (repeated &&
+        (payload.rate_limits || payload.rateLimits || (!nextCheckpoint && !responseSinceCount)))) {
+      // One bounded, uncommitted turn can be confirmed by a late receipt.
+      if (responseSinceCount) delayed = {key,event};
+      return 'repeat';
+    } else {
+      provisional = null;
+      unpaired = key;
+      pending = null;
+    }
+    previous = key;
+    cumulative = now;
+    responseSinceCount = false;
+    return receipt || now != null ? 'request' : 'legacy';
+  }
+  return { observe, boundary, classifyUsage };
+}
+
+function parseCodexTranscriptData(lines, attribution) {
   const events = [];
+  const tracker = codexUsageTracker();
   let canonicalSessionId = '';
   let sawSessionMeta = false;
   let pendingTools = [];
   let adjacentPrompt = null;
-  let previousUsageCheckpoint = null;
   for (const line of lines) {
     const trimmed = line.trim();
     if (!trimmed) continue;
@@ -225,6 +356,12 @@ function parseCodexTranscriptData(lines) {
       const id = typeof payload.id === 'string' ? payload.id.trim() : '';
       if (/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) canonicalSessionId = id;
     }
+    attribution?.observe(obj);
+    const boundary = tracker.observe(obj);
+    if (boundary) {
+      if (boundary !== true) events.push(boundary);
+      pendingTools = [];
+    }
     if (obj.type === 'response_item' && (payload.type === 'function_call' || payload.type === 'custom_tool_call' || payload.type === 'tool_search_call')) {
       const name = codexToolName(payload);
       if (name) pendingTools.push(name);
@@ -239,6 +376,8 @@ function parseCodexTranscriptData(lines) {
       const label = [marker, text].filter(Boolean).join(' '); // image-bearing prompts keep an [image] marker like Claude
       // empty + no image → degenerate user_message; skip so its turns fold into the real prompt
       if (label) {
+        tracker.boundary();
+        pendingTools = [];
         const prompt = { kind: 'prompt', timestamp: obj.timestamp || '', text: label };
         // Keep event_msg as the canonical renderer text when it follows its response_item twin.
         if (previousPrompt?.source === 'response_item'
@@ -253,6 +392,8 @@ function parseCodexTranscriptData(lines) {
     } else if (obj.type === 'response_item') {
       const label = codexResponseItemPrompt(payload);
       if (label) {
+        tracker.boundary();
+        pendingTools = [];
         // External-session imports persist event_msg first. Its response_item twin is model
         // history, not a second user-visible boundary, so retain the canonical event_msg.
         if (previousPrompt?.source !== 'event_msg'
@@ -277,21 +418,11 @@ function parseCodexTranscriptData(lines) {
         cacheWrite: 0,
         reasoning: u.reasoning_output_tokens
       });
-      if (tokens.total === 0) { pendingTools = []; continue; } // empty bookkeeping tick — skip
-      // Repeated usage records share a timestamp, a cumulative checkpoint and turn usage.
-      // Keep later records with the same counters, including in concatenated archives.
-      const timestamp = obj.timestamp || '';
-      const cumulative = payload.info.total_token_usage;
-      const hasCheckpoint = typeof timestamp === 'string' && timestamp
-        && Number.isSafeInteger(cumulative?.total_tokens) && cumulative.total_tokens > 0;
-      const checkpoint = hasCheckpoint
-        ? [timestamp, cumulative.total_tokens, num(cumulative.input_tokens), num(cumulative.cached_input_tokens),
-          num(cumulative.output_tokens), num(cumulative.reasoning_output_tokens),
-          tokens.input, tokens.cacheRead, tokens.output, tokens.reasoning].join(':')
-        : null;
-      if (checkpoint !== null && checkpoint === previousUsageCheckpoint) continue;
-      previousUsageCheckpoint = checkpoint;
-      events.push({ kind: 'turn', timestamp, tokens, tools: uniqueTools(pendingTools) });
+      if (tokens.total === 0) continue;
+      const turn = { kind: 'turn', timestamp: obj.timestamp || '', tokens, tools: uniqueTools(pendingTools) };
+      attribution?.record(tokens, u);
+      if (tracker.classifyUsage(payload,turn) === 'repeat') continue;
+      events.push(turn);
       pendingTools = [];
     }
   }
@@ -699,7 +830,7 @@ function readCodebuddyExtensionSessionDetail({ sessionId, period, sessionCost, h
   return { found: true, client: 'codebuddy', sessionId, period, exchanges: grouped, totals: totalsOf(grouped, sessionCost) };
 }
 
-function readSessionDetail({ client, sessionId, reasonixSessionRef, period = 'total', sessionCost = 0, home, env, useEnvRoots, customScanPaths, deps = {} }) {
+function readSessionDetail({ client, sessionId, reasonixSessionRef, period = 'total', sessionCost = 0, home, env, useEnvRoots, customScanPaths, turnSources, deps = {} }) {
   if (client === 'opencode') return readOpenCodeSessionDetail({ sessionId, period, deps });
   if (client === 'reasonix') return readReasonixSessionDetail({ sessionId, reasonixSessionRef, period, home, deps });
   if (client === 'antigravity') {
@@ -743,10 +874,12 @@ function readSessionDetail({ client, sessionId, reasonixSessionRef, period = 'to
   if (!filePath) return { found: false, client, sessionId, period, exchanges: [], totals: totalsOf([], sessionCost) };
   let parsed;
   let events;
+  const attribution = client === 'codex' && useEnvRoots !== false && turnSources
+    ? require('./codexTurnAttribution').createAttribution(turnSources) : null;
   try {
     const lines = readTranscriptLines(filePath, deps.fs || fs);
     // The filename is a lookup key, not necessarily Codex's conversation identity.
-    parsed = client === 'codex' ? parseCodexTranscriptData(lines) : null;
+    parsed = client === 'codex' ? parseCodexTranscriptData(lines, attribution) : null;
     // WorkBuddy writes the same transcript family as CodeBuddy Code.
     events = parsed ? parsed.events
       : (client === 'codebuddy' || client === 'workbuddy')
@@ -776,8 +909,16 @@ function readSessionDetail({ client, sessionId, reasonixSessionRef, period = 'to
   } else {
     distributeCost(grouped, sessionCost);
   }
+  let incomplete = false;
+  if (attribution && parsed?.canonicalSessionId === turnSources.id) {
+    try {
+      incomplete = attribution.join(grouped, filePath, home, { env, customScanPaths },
+        stamp => withinPeriod(stamp, period, now));
+    } catch (_) { incomplete = true; }
+  }
   return {
     found: true, client, sessionId, period, exchanges: grouped, totals: totalsOf(grouped, costUsd),
+    ...(incomplete ? { incomplete: true } : {}),
     ...(parsed ? { canonicalSessionId: parsed.canonicalSessionId } : {})
   };
 }

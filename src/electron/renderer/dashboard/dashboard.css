@@ -2876,6 +2876,10 @@ html.native-liquid-glass .dash-skyline-reset-btn {
   .dash-drawer-title { font-size: 15px; }
   .dash-drawer-subtitle { margin-top: 3px; }
   .dash-drawer-body { padding: 16px 18px 18px; gap: 19px; }
+  .dash-drawer-body:has(> [data-plugin-target="dashboard.session.detail"]) {
+    gap: 16px;
+    > .dash-drawer-back { flex-shrink: 0; }
+  }
   .dash-drawer-section-title {
     font-size: 12px;
     font-weight: 600;

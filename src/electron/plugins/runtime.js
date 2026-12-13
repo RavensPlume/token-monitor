@@ -59,6 +59,7 @@ function createPluginRuntime({
   getAppSettings = () => ({}),
   businessAdapters = {},
   isMainSender,
+  isDashboardSender = () => false,
   isSurfaceSender = () => false,
   surfaceContext = () => null,
   placementContext = () => ({}),
@@ -247,6 +248,18 @@ function createPluginRuntime({
   // Each window that draws plugin views registers which refs it shows on
   // which surface; a surface's demand is the union across its windows.
   const subscribers = new Map();
+  // Dashboard shares the page transport only. It cannot manage plugins or
+  // invoke backend, data or general host services.
+  function dashboardSender(event) {
+    return isDashboardSender(event) && event.senderFrame != null && event.senderFrame === event.sender.mainFrame;
+  }
+  function dashboardView(view) {
+    return view.mode === 'append' && !view.selector && view.targets.includes('dashboard.session.detail');
+  }
+  function payloadFor(subscriber, payload) {
+    if (!subscriber.dashboard) return payload;
+    return { ...payload, views: Object.fromEntries(Object.entries(payload.views).filter(([, view]) => dashboardView(view))) };
+  }
   const nativeDemandVisible = (webContents, surface) => { const scope = surfaceContext({ sender: webContents }, surface); return scope?.visible === true || scope?.preparing === true; };
   function demandVisible(webContents, surface) {
     if (['home', 'page', 'settings', 'tray'].includes(surface)) {
@@ -277,7 +290,7 @@ function createPluginRuntime({
     let subscriber = subscribers.get(webContents.id);
     if (!subscriber) {
       const ownsMainLimits = isMainSender({ sender: webContents });
-      subscriber = { webContents, demands: new Map() };
+      subscriber = { webContents, dashboard: isDashboardSender({ sender: webContents }), demands: new Map() };
       subscribers.set(webContents.id, subscriber);
       const destroyed = () => {
         businessData.releaseOwner(String(webContents.id));
@@ -297,7 +310,8 @@ function createPluginRuntime({
     const subscriber = registerSubscriber(webContents);
     const bitmapRefs = surface === 'notch' ? summaryBitmapRefs(getSettings()) : [];
     const allowed = new Set(manager.list().plugins.filter(plugin => plugin.status === 'active')
-      .flatMap(plugin => (plugin.views || []).filter(view => (view.surfaces.includes(surface) || view.targets?.length || (view.surfaces.includes('tray') && bitmapRefs.includes(view.ref)))
+      .flatMap(plugin => (plugin.views || []).filter(view => subscriber.dashboard ? dashboardView(view)
+        : (view.surfaces.includes(surface) || view.targets?.length || (view.surfaces.includes('tray') && bitmapRefs.includes(view.ref)))
         && (view.targets?.length || bitmapRefs.includes(view.ref) || !['home', 'page', 'notch', 'edgeDock'].includes(surface) || placementsFor(getSettings(), view.ref)[surface])).map(view => view.ref)));
     const selected = Array.isArray(refs) ? refs.filter(ref => typeof ref === 'string' && allowed.has(ref)).slice(0, 32) : [];
     subscriber.demands.set(surface, selected);
@@ -305,17 +319,26 @@ function createPluginRuntime({
     demand.set(webContents.id, surface, effectiveDemand(webContents, surface, selected));
     // Opening a view is not a streaming update: resolve existing readings now.
     // This neither samples nor bypasses active placement / native visibility.
-    if (!webContents.isDestroyed()) webContents.send('plugins:views', manager.payload(surface));
+    if (!webContents.isDestroyed()) webContents.send('plugins:views', payloadFor(subscriber, manager.payload(surface)));
   }
   manager.onData((id, value) => {
-    for (const subscriber of subscribers.values()) if (!subscriber.webContents.isDestroyed()) subscriber.webContents.send('plugins:backend', { id, value });
+    for (const subscriber of subscribers.values()) if (!subscriber.dashboard && !subscriber.webContents.isDestroyed()) subscriber.webContents.send('plugins:backend', { id, value });
     pages.broadcast('plugins:backend', { id, value });
   });
   manager.onViews((surface, payload) => {
     if (disposed) return;
     for (const subscriber of subscribers.values()) {
       if (!subscriber.demands.has(surface) || subscriber.webContents.isDestroyed()) continue;
-      subscriber.webContents.send('plugins:views', payload);
+      const visible = payloadFor(subscriber, payload);
+      if (subscriber.dashboard) {
+        const refs = subscriber.demands.get(surface);
+        const current = refs.filter(ref => Object.hasOwn(visible.views, ref));
+        if (current.length !== refs.length) {
+          subscriber.demands.set(surface, current);
+          demand.set(subscriber.webContents.id, surface, effectiveDemand(subscriber.webContents, surface, current));
+        }
+      }
+      subscriber.webContents.send('plugins:views', visible);
     }
   });
 
@@ -758,11 +781,12 @@ function createPluginRuntime({
       requireMain(event);
       return manager.skins();
     });
+    const isHost = event => mainSender(event) || ['notch', 'edgeDock'].some(surface => isSurfaceSender(event, surface)) || pages.ownsSender(event.sender);
     const requireHost = event => {
-      if (!mainSender(event) && !['notch', 'edgeDock'].some(surface => isSurfaceSender(event, surface)) && !pages.ownsSender(event.sender)) throw new Error('Unknown plugin UI host');
+      if (!isHost(event)) throw new Error('Unknown plugin UI host');
     };
     on('plugins:lifecycleHost', (event, registered) => {
-      try { requireHost(event); } catch { return; }
+      if (!dashboardSender(event) && !isHost(event)) return;
       const host = event.sender;
       if (!registered) { lifecycleHosts.delete(host); lifecyclePlugins.delete(host); return; }
       if (lifecycleHosts.has(host)) return;
@@ -778,12 +802,15 @@ function createPluginRuntime({
       observerCleanup.push(() => { host.removeListener('destroyed', clear); host.removeListener('did-start-navigation', navigate); });
     });
     on('plugins:uiLoading', (event, id) => {
-      try { requireHost(event); } catch { return; }
+      if (dashboardSender(event)) {
+        if (!manager.surfaceCatalog('page').some(view => view.pluginId === id && dashboardView(view))) return;
+      } else if (!isHost(event)) return;
       if (!lifecycleHosts.has(event.sender) || !manager.active(id)) return;
       if (!lifecyclePlugins.has(event.sender)) lifecyclePlugins.set(event.sender, new Map());
       lifecyclePlugins.get(event.sender).set(id, 'loaded');
     });
     on('plugins:lifecycleReply', (event, reply) => {
+      if (isDashboardSender(event) && !dashboardSender(event)) return;
       const pending = lifecycleRequests.get(reply?.request);
       if (pending?.host === event.sender && (!event.senderFrame || event.senderFrame === event.sender.mainFrame)) pending.finish(reply.error, reply.value);
     });
@@ -805,15 +832,16 @@ function createPluginRuntime({
     });
     handle('plugins:unsubscribe', (event, subscription) => { requireHost(event); return businessData.unsubscribe(String(event.sender.id), subscription); });
     handle('plugins:views', (event, { surface } = {}) => {
-      requireHost(event);
+      if (surface !== 'page' || !dashboardSender(event)) requireHost(event);
       if (!['home', 'page', 'settings', 'tray', 'notch', 'edgeDock'].includes(surface)) throw new Error('Unknown plugin surface');
       const subscriber = registerSubscriber(event.sender);
       // Native content outlets need catalog changes before their first mount.
       // An empty request subscribes to descriptors without starting a backend.
       if (!subscriber.demands.has(surface)) subscriber.demands.set(surface, []);
-      return manager.payload(surface);
+      return payloadFor(subscriber, manager.payload(surface));
     });
     on('plugins:demand', (event, { surface, refs } = {}) => {
+      if (surface === 'page' && dashboardSender(event)) return setDemand(event.sender, surface, refs);
       if (!MAIN_SURFACES.has(surface) || !mainSender(event)) return;
       setDemand(event.sender, surface, refs);
     });

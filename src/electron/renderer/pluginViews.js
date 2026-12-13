@@ -147,6 +147,7 @@
     return {
       state,
       descriptors: surface => Object.values(latest.get(surface) || {}),
+      invalidateDemand(surface) { if (lastDemand.has(surface)) lastDemand.set(surface, null); },
       unmount(container) { mounts.delete(container); observer?.unobserve(container); intersections.delete(container); ui.unmount(container); refreshDemand(); },
       renderTray: (descriptor, canvas, context) => ui.renderTray(descriptor, canvas, context),
       mount(container, ref, surface, options = {}) {

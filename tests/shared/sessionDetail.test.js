@@ -286,6 +286,89 @@ test('parseCodexTranscript does not deduplicate prompts across an intervening re
   assert.deepEqual(prompts.map((prompt) => prompt.text), ['first prompt', 'second prompt']);
 });
 
+const paid = { input_tokens:30, cached_input_tokens:5, output_tokens:3, reasoning_output_tokens:1, total_tokens:33 };
+const request = id => ({type:'token_usage_record',payload:{request_id:id,usage:paid}});
+const report = (total, limit=10) => ({ type:'event_msg',payload:{type:'token_count',rate_limits:{primary:{used_percent:limit}},
+  info:{last_token_usage:paid,...(total === undefined ? {} : {total_token_usage:{total_tokens:total}})}}});
+const codexReplies = (...rows) => parseCodexTranscript(rows.map(r=>JSON.stringify(r)).join('\n')).filter(e=>e.kind==='turn');
+
+test('timestamped Codex checkpoints preserve later equal usage and distinct receipts', () => {
+  const snapshot = second => ({
+    type: 'event_msg', timestamp: '2026-12-01T00:00:0' + second + '.000Z',
+    payload: { type: 'token_count', info: { last_token_usage: paid, total_token_usage: paid } }
+  });
+  const first = snapshot(1);
+  const tool = { type: 'response_item', payload: { type: 'function_call', name: 'inspect' } };
+  assert.equal(codexReplies(first, snapshot(2)).length, 2);
+  assert.deepEqual(codexReplies(first, tool, first, snapshot(2)).map(t => t.tools), [[], ['inspect']]);
+  assert.equal(codexReplies(request('one'), first, request('two'), first).length, 2);
+  assert.equal(codexReplies(request('one'), first, request('one'), snapshot(2)).length, 1);
+  assert.equal(codexReplies(first, { ...report(33, 20), timestamp: snapshot(2).timestamp }).length, 1);
+});
+
+test('limits alone do not add a reply or steal tools from the next actual request', () => {
+  const first=[request('one'),report(33)];
+  const next={type:'response_item',payload:{type:'function_call',name:'exec'}};
+  const snapshots=[...first,next,report(33,11)];
+  assert.equal(codexReplies(...first).length,1);
+  assert.equal(codexReplies(...snapshots).length,1);
+  const replies=codexReplies(...snapshots,request('two'),report(66));
+  assert.deepEqual(replies.map(r=>r.tokens.total),[33,33]);
+  assert.deepEqual(replies.map(r=>r.tools),[[],['exec']]);
+  assert.equal(replies[1].tokens.reasoning,1);
+  assert.equal(replies[1].tokens.cacheRead,5);
+  assert.doesNotMatch(JSON.stringify(replies),/request_id/);
+});
+
+test('identical request replays and late receipts count once without suppressing genuine equal-cost requests', () => {
+  assert.equal(codexReplies(request('one'),report(33),request('one'),report(33)).length,1);
+  assert.equal(codexReplies(report(33),request('late'),report(33,12)).length,1);
+  assert.equal(codexReplies(request('one'),report(33),request('two'),report(33)).length,2);
+  assert.equal(codexReplies(report(33),report(66)).length,2);
+  assert.equal(codexReplies(report(),report()).length,2,'legacy without cumulative evidence');
+  assert.equal(codexReplies(report(66),report(33),report(33,16)).length,2);
+  assert.equal(codexReplies(request('one'),report(),request('one'),report()).length,1);
+});
+
+test('accounting boundaries never charge a window estimate or attribute cancelled tools to a retry', () => {
+  const tool={type:'response_item',payload:{type:'function_call',name:'aborted'}};
+  const event=type=>({type:'event_msg',payload:{type}});
+  const estimate=report(33);
+  estimate.payload.info.last_token_usage={input_tokens:0,output_tokens:0,total_tokens:93};
+  const replies=codexReplies(report(33),tool,event('turn_aborted'),event('task_started'),report(33,12),
+    request('retry'),report(66),{type:'compacted',payload:{message:'opaque'}},estimate);
+  assert.deepEqual(replies.map(r=>[r.tokens.total,r.tools]),[[33,[]],[33,[]]]);
+});
+
+test('receipts tolerate a stale quota event before the cumulative update and out-of-order replay',()=>{
+  const one=[request('one'),report(33)];
+  const tool={type:'response_item',payload:{type:'function_call',name:'exec'}};
+  assert.deepEqual(codexReplies(...one,tool,report(33,11),request('two')).map(t=>t.tools),[[],['exec']]);
+  assert.equal(codexReplies(...one,request('two'),report(33,11),request('two'),report(66)).length,2);
+  assert.equal(codexReplies(...one,request('two'),report(33,11),report(66)).length,2);
+  assert.equal(codexReplies(...one,request('two'),report(66),...one).length,2);
+  assert.equal(codexReplies(...one,report(66),...one).length,2);
+  assert.equal(codexReplies(...one,request('two'),report(33,11),report(66),request('three'),report(99)).length,3);
+});
+
+test('compaction and model events do not convert a repeated snapshot into a charge',()=>{
+  for (const marker of [{type:'compacted',payload:{}},{type:'event_msg',payload:{type:'context_compacted'}},
+    {type:'turn_context',payload:{model:'new'}}]) {
+    const initial={type:'turn_context',payload:{model:'old'}};
+    assert.equal(codexReplies(initial,report(33),marker,report(33,11)).length,1);
+    assert.equal(codexReplies(initial,report(33),marker,request('new'),report(33,11)).length,2);
+  }
+});
+
+test('empty counters preserve pending tools; new prompts do not inherit tools from an earlier request',()=>{
+  const tool={type:'response_item',payload:{type:'function_call',name:'exec'}};
+  const empty={type:'event_msg',payload:{type:'token_count',info:{last_token_usage:{input_tokens:0,output_tokens:0,total_tokens:0}}}};
+  const replies=codexReplies(report(33),tool,empty,report(33,11),request('two'),report(66));
+  assert.deepEqual(replies.map(r=>r.tools),[[],['exec']]);
+  const prompt={type:'event_msg',payload:{type:'user_message',message:'next'}};
+  assert.deepEqual(codexReplies(report(33),tool,prompt,report(66))[1].tools,[]);
+});
+
 test('parseCodexTranscript reads last_token_usage and attaches preceding tools', () => {
   // Codex follows OpenAI's convention: input_tokens INCLUDES cached_input_tokens and output_tokens
   // INCLUDES reasoning_output_tokens. The turn total must equal Codex's own total_tokens

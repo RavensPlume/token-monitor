@@ -45,6 +45,33 @@ Enable a view declaring `tray`, then add it from the existing Tray, Floating Bub
 
 Host navigation, Settings and the native restart-without-plugins command remain the supported recovery entry points. Trusted code can still damage its renderer, so these DOM conventions are not a security boundary. A stalled renderer requires the native menu/launch flag recovery route.
 
+### Desktop Dashboard session detail
+
+The desktop Dashboard can append a view below the native statistics and token breakdown for one open session. Declare a target-only view in a `tmApi: 1` manifest with a UI entry point.
+
+```json
+{
+  "id": "exchanges",
+  "surfaces": [],
+  "targets": ["dashboard.session.detail"],
+  "mode": "append"
+}
+```
+
+Only supporting desktop builds expose this target. Omit `selector`. The Dashboard skips selector, decoration and replacement views. Check `context.target` to distinguish this location from other `page` views. It does not create a navigation entry or extend the web dashboard. The group chooser keeps its native layout. Selecting a member can mount a view after the host resolves ownership and successfully loads that member’s local detail. A remote or unresolved member has no local detail view.
+
+Treat `context.nativeData` as a read-only snapshot. The Dashboard does not grant access to plugin management, host services, data queries or backend calls through this target.
+
+| Field | Meaning |
+| --- | --- |
+| `locale`, `tokenDataUnavailable`, `rows` | Host locale, a possible gap in usage data, and exchanges ordered by descending start time, then usage. Known values may coexist with gaps. An empty list is valid. |
+| Exchange `key`, `title`, `subtitle`, `startTime` | Snapshot-local string key, prompt preview or session-start label, formatted time and counts, and epoch milliseconds or `null`. Hidden titles are `null`. When titles are visible, `isPrompt` distinguishes a literal preview from the generated session-start label. Never reconstruct them from a previous snapshot. |
+| Exchange `turns` | Usage entries in transcript order. Each has its own string `key`, native `label`, and deduplicated `tools` text (possibly empty). Summaries and other non-replies keep their own labels and do not advance reply numbering. |
+| Exchange and turn `value`, `costText`, `partial` | Total tokens and host-formatted API-equivalent cost estimate. Either can be `null` when unknown. Zero is valid. A partial estimate covers only priced usage. |
+| Turn `tokens` | Nullable `input`, `output`, `cacheRead`, `cacheWrite` and `reasoning` counts. Combine both cache counts for total cache use. Output already includes reasoning. |
+
+The snapshot omits raw replies, session identifiers and source paths. Keys can repeat in another selection. Keep expansion state within a mount, sort a copy of the rows, and release previews and controls on disposal. A title preference change replaces the mount. Hiding the window, leaving the detail or disabling the plugin releases the view and its foreground demand. The host can remount the current detail when the window returns.
+
 ## Lifecycle and appearance
 
 ### Header actions
