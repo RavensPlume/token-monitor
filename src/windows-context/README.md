@@ -63,8 +63,8 @@ global always-on-top. If the native layer library cannot load, the foreground
 can still use the original display mode and the background stays hidden.
 
 The locator recognizes Store Codex windows and relies on the installed
-app's public accessibility structure. An unavailable header, an offscreen project
-label, a renamed project, a changed composer or a slow provider can prevent
+app's public accessibility structure. An unavailable header, a missing thread
+row, a renamed project, a changed composer or a slow provider can prevent
 automatic binding or placement. Each missing field is independent. Use
 explicit manual choices for unavailable data. A window ID alone identifies
 no particular chat.
@@ -85,8 +85,13 @@ or collapsed header must share its document.
 With a visible sidebar, the locator first asks Windows for elements marked
 as the current page. A candidate must include exactly one group and its
 own current button, with a verified path through the project and thread
-items to the same sidebar. The locator still checks the project header,
-visible labels and page identity before returning a selection signal.
+items to the same sidebar. If the project heading scrolls out of view,
+the thread can remain bound even when its title scrolls away too. The
+current row and its button must still be available in the accessibility
+tree. Two reads must confirm stable labels and a matching title in the
+visible document. Missing rows, ambiguous selections or duplicate local
+titles leave automatic selection unbound. A hidden thread title under a
+visible project heading is still rejected.
 
 If a candidate cannot be confirmed, the locator discards it and checks
 the sidebar independently. After a late rejection it filters each level

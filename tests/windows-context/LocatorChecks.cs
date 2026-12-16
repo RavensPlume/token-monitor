@@ -167,6 +167,8 @@ static class LocatorChecks
         public readonly UIA.IUIAutomationElement element;
         public Node first, next, previous, parent;
         public bool current;
+        public bool offscreen;
+        public string name;
         public SelectionQuery query;
 
         public Node(int kind, Bounds box, params Node[] children)
@@ -183,9 +185,9 @@ static class LocatorChecks
                     case "FindAll": return query.Find(this, call.Args);
                     case "get_CurrentProcessId": return 7;
                     case "get_CurrentControlType": return kind;
-                    case "get_CurrentIsOffscreen": return 0;
+                    case "get_CurrentIsOffscreen": return offscreen ? 1 : 0;
                     case "get_CurrentAriaProperties": return current ? "current=page" : "";
-                    case "get_CurrentName": return kind == 50020 ? "Folder" : "Conversation";
+                    case "get_CurrentName": return name ?? (kind == 50020 ? "Folder" : "Conversation");
                     case "get_CurrentBoundingRectangle": return new UIA.tagRECT {
                         left = box.left, top = box.top, right = box.right, bottom = box.bottom };
                     default: throw new Exception(call.MethodName);
@@ -198,7 +200,7 @@ static class LocatorChecks
     // walking. Use a different button identity to force a late rejection.
     sealed class SelectionQuery
     {
-        public bool rejectButton, failChildren;
+        public bool rejectButton, failChildren, documentOff;
         public int searches, filtered;
         readonly Dictionary<object, HashSet<int>> filters = new Dictionary<object, HashSet<int>>(new Identity());
 
@@ -265,7 +267,7 @@ static class LocatorChecks
 
     static UiProbe.Result ReadTree(Locator.Frame frame, SelectionQuery query, params Node[] children)
     {
-        var root = new Node(50030, frame.bounds, children);
+        var root = new Node(50030, frame.bounds, children) { offscreen = query != null && query.documentOff };
         var links = new Dictionary<object, Node>(new Identity());
         Action<Node> add = null;
         add = n => {
@@ -319,14 +321,16 @@ static class LocatorChecks
             new Node(50000, Box(1060, 748, 28, 28)));
     }
 
-    static Node SelectedProject()
+    static Node SelectedProject(bool projectOff = false, bool titleOff = false,
+        bool rowOff = false, string titleName = null, string projectName = null)
     {
         var b = new Bounds();
-        var title = new Node(50000, b) { current = true };
-        var row = new Node(50026, b, title) { current = true };
+        var title = new Node(50000, b) { current = true, offscreen = titleOff, name = titleName };
+        var row = new Node(50026, b, title) { current = true, offscreen = rowOff };
         var threads = new Node(50026, b, new Node(50008, b,
             new Node(50007, b, new Node(50026, b, row))));
-        var label = new Node(50000, b, new Node(50026, b, new Node(50020, b)));
+        var project = new Node(50020, b) { offscreen = projectOff, name = projectName };
+        var label = new Node(50000, b, new Node(50026, b, project));
         return new Node(50007, b, new Node(50026, b, label), threads);
     }
 
@@ -371,6 +375,37 @@ static class LocatorChecks
         Check(result.anchor.HasValue && result.binding == null && query.searches == previous + 1,
             "reactivation retries the query and rejects a failed provider");
         Check(ReadTree(activation, query, dense, Composer()).binding != null, "recover after provider failure");
+    }
+
+    static void ScrolledProjectLabel()
+    {
+        var box = Box(0, 32, 260, 768);
+        foreach (var query in new SelectionQuery[] { new SelectionQuery(), null, new SelectionQuery { rejectButton = true } }) {
+            Func<Node, object> read = project => ReadTree(Frame(), query, new Node(50026, box, project), Composer()).binding;
+            var signal = read(SelectedProject(projectOff: true));
+            Check(signal != null && signal.Equals(read(SelectedProject())) &&
+                signal.GetType().GetProperty("pageVerified") != null, "scrolled project keeps the verified row");
+            Check(signal.Equals(read(SelectedProject(true, titleOff: true))), "scrolled thread button");
+            Check(signal.Equals(read(SelectedProject(true, true, true))), "scrolled project and thread match their page");
+            Check(read(SelectedProject(true, true, true, titleName: "Previous page")) == null,
+                "never follow a stale offscreen row after navigation");
+            Check(read(SelectedProject(true, true, true, projectName: "")) == null, "unavailable project");
+            Check(read(SelectedProject(false, true, true)) == null, "hidden title alone is not a scrolled project");
+            Check(read(SelectedProject(true, rowOff: true)) == null, "hidden row container");
+            Check(read(SelectedProject(true, titleName: "Previous page")) == null, "offscreen project needs matching page");
+            Check(read(SelectedProject(true, projectName: " ")) == null, "missing project name");
+            Check(read(SelectedProject(titleName: "Other")) != null, "visible labels keep ordinary matching");
+            var two = new Node(50026, box, SelectedProject(true), SelectedProject());
+            Check(ReadTree(Frame(), query, two, Composer()).binding == null, "second selection is ambiguous");
+            var hidden = new Node(50026, box, SelectedProject(true, true, true), SelectedProject(true, true, true));
+            Check(ReadTree(Frame(), query, hidden, Composer()).binding == null, "ambiguous offscreen selection");
+        }
+        var off = new Node(50026, box, SelectedProject(true, true, true));
+        Check(ReadTree(Frame(), new SelectionQuery { documentOff = true }, off, Composer()).binding == null,
+            "offscreen selection needs a visible document");
+        int reads = 0;
+        Check(UiProbe.ReadLabels(() => true, () => "Chat", () => ++reads == 1 ? "Folder" : "Other",
+            () => "Chat", true) == null, "reject a project change between reads");
     }
 
     static void ScrollAndSelection()
@@ -543,6 +578,7 @@ static class LocatorChecks
         AuxiliaryPanels();
         ScrollAndSelection();
         TargetedSelection();
+        ScrolledProjectLabel();
         Footer();
         RoundedFooter();
         LegacyComposer();

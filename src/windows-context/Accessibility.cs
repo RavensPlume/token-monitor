@@ -328,13 +328,22 @@ internal sealed class UiProbe
         }
         if (sidebars != 1) return null;
         SearchSidebar();
-        if (!Unique(sidebars, selections) || selected == null ||
-            title.CurrentIsOffscreen != 0 || project.CurrentIsOffscreen != 0) return null;
-        return ReadLabels(() => Current(selected.CurrentAriaProperties) &&
+        if (!Unique(sidebars, selections) || selected == null) return null;
+        // Scrolling can take the entire project out of view. Require the
+        // live document and both labels to agree twice in that case.
+        bool requirePage = project.CurrentIsOffscreen != 0;
+        bool titleOff = title.CurrentIsOffscreen != 0;
+        if (titleOff && !requirePage) return null;
+        if (requirePage && (sidebarDocument == null || (!titleOff && selected.CurrentIsOffscreen != 0))) return null;
+        var signal = ReadLabels(() => Current(selected.CurrentAriaProperties) &&
             Current(title.CurrentAriaProperties) && current(),
             () => title.CurrentName, () => project.CurrentName,
             () => sidebarDocument != null && sidebarDocument.CurrentIsOffscreen == 0 ?
-                sidebarDocument.CurrentName : null);
+                sidebarDocument.CurrentName : null, requirePage);
+        if (signal == null || (title.CurrentIsOffscreen != 0) != titleOff) return null;
+        if ((project.CurrentIsOffscreen != 0) != requirePage) return null;
+        if (requirePage && !titleOff && selected.CurrentIsOffscreen != 0) return null;
+        return signal;
     }
 
     // The collapsed layout places the conversation toolbar at the top left.
@@ -358,7 +367,7 @@ internal sealed class UiProbe
     }
 
     internal static object ReadLabels(Func<bool> current, Func<string> readTitle, Func<string> readProject,
-        Func<string> readPage = null)
+        Func<string> readPage = null, bool requirePage = false)
     {
         if (!current()) return null;
         string t = Digest(readTitle());
@@ -372,7 +381,7 @@ internal sealed class UiProbe
                 p != Digest(readProject()) || !current() || t != Digest(readPage()) || !current()) return null;
             return new { titleHash = t, projectHash = p, pageVerified = true };
         }
-        if (readPage != null && !current()) return null;
+        if (requirePage || (readPage != null && !current())) return null;
         return new { titleHash = t, projectHash = p };
     }
 
