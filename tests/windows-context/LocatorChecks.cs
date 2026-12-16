@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.Remoting.Messaging;
+using System.Runtime.Remoting.Proxies;
 using Bounds = Locator.Bounds;
 
 static class LocatorChecks
@@ -140,6 +142,269 @@ static class LocatorChecks
         Check(UiProbe.MatchesComposer(0, null, app), "manual positioning without an anchor");
     }
 
+    // Supply a small UIA tree without inspecting the developer's desktop.
+    // Exercise the real walker, including child order and incomplete scans.
+    sealed class Provider : RealProxy
+    {
+        readonly Func<IMethodCallMessage, object> read;
+
+        Provider(Type type, Func<IMethodCallMessage, object> read) : base(type) { this.read = read; }
+
+        public static T Make<T>(Func<IMethodCallMessage, object> read)
+        {
+            return (T)new Provider(typeof(T), read).GetTransparentProxy();
+        }
+
+        public override IMessage Invoke(IMessage message)
+        {
+            var call = (IMethodCallMessage)message;
+            return new ReturnMessage(read(call), null, 0, null, call);
+        }
+    }
+
+    sealed class Node
+    {
+        public readonly UIA.IUIAutomationElement element;
+        public Node first, next, previous, parent;
+        public bool current;
+        public SelectionQuery query;
+
+        public Node(int kind, Bounds box, params Node[] children)
+        {
+            if (children.Length > 0) first = children[0];
+            for (int i = 0; i < children.Length; i++) {
+                children[i].parent = this;
+                if (i == 0) continue;
+                children[i].previous = children[i - 1];
+                children[i - 1].next = children[i];
+            }
+            element = Provider.Make<UIA.IUIAutomationElement>(call => {
+                switch (call.MethodName) {
+                    case "FindAll": return query.Find(this, call.Args);
+                    case "get_CurrentProcessId": return 7;
+                    case "get_CurrentControlType": return kind;
+                    case "get_CurrentIsOffscreen": return 0;
+                    case "get_CurrentAriaProperties": return current ? "current=page" : "";
+                    case "get_CurrentName": return kind == 50020 ? "Folder" : "Conversation";
+                    case "get_CurrentBoundingRectangle": return new UIA.tagRECT {
+                        left = box.left, top = box.top, right = box.right, bottom = box.bottom };
+                    default: throw new Exception(call.MethodName);
+                }
+            });
+        }
+    }
+
+    // Simulate both the property query and a provider that only supports
+    // walking. Use a different button identity to force a late rejection.
+    sealed class SelectionQuery
+    {
+        public bool rejectButton, failChildren;
+        public int searches, filtered;
+        readonly Dictionary<object, HashSet<int>> filters = new Dictionary<object, HashSet<int>>(new Identity());
+
+        public object Condition(IMethodCallMessage call)
+        {
+            var condition = Provider.Make<UIA.IUIAutomationCondition>(c => { throw new Exception(c.MethodName); });
+            var types = new HashSet<int>();
+            if (call.MethodName == "CreatePropertyConditionEx") {
+                Check((int)call.Args[0] == 30102 && (string)call.Args[1] == "current=page" &&
+                    (UIA.PropertyConditionFlags)call.Args[2] == UIA.PropertyConditionFlags.PropertyConditionFlags_MatchSubstring,
+                    "ARIA candidate filter");
+            } else if (call.MethodName == "CreatePropertyCondition") {
+                Check((int)call.Args[0] == 30003, "control type filter");
+                types.Add((int)call.Args[1]);
+            } else {
+                types.UnionWith(filters[call.Args[0]]);
+                types.UnionWith(filters[call.Args[1]]);
+            }
+            filters.Add(condition, types);
+            return condition;
+        }
+
+        static void Collect(Node n, List<UIA.IUIAutomationElement> hits)
+        {
+            for (var c = n.first; c != null; c = c.next) {
+                if (c.current) hits.Add(c.element);
+                Collect(c, hits);
+            }
+        }
+
+        public object Find(Node n, object[] args)
+        {
+            var hits = new List<UIA.IUIAutomationElement>();
+            var types = filters[args[1]];
+            if ((UIA.TreeScope)args[0] == UIA.TreeScope.TreeScope_Children) {
+                filtered++;
+                if (failChildren) throw new System.Runtime.InteropServices.COMException();
+                Check(types.SetEquals(new[] { 50026, 50033, 50032, 50008, 50007 }), "walkable containers");
+                for (var c = n.first; c != null; c = c.next)
+                    if (types.Contains(c.element.CurrentControlType)) hits.Add(c.element);
+            } else {
+                Check((UIA.TreeScope)args[0] == UIA.TreeScope.TreeScope_Descendants && types.Count == 0,
+                    "search all projects in the sidebar");
+                searches++;
+                Collect(n, hits);
+            }
+            return Provider.Make<UIA.IUIAutomationElementArray>(call => {
+                if (call.MethodName == "get_Length") return hits.Count;
+                if (call.MethodName == "GetElement") return hits[(int)call.Args[0]];
+                throw new Exception(call.MethodName);
+            });
+        }
+    }
+
+    static Locator.Frame Frame()
+    {
+        return new Locator.Frame { pid = 7, dpi = 96, bounds = Box(0, 0, 1200, 800) };
+    }
+
+    static UiProbe.Result Scan(params Node[] children)
+    {
+        return ReadTree(Frame(), null, children);
+    }
+
+    static UiProbe.Result ReadTree(Locator.Frame frame, SelectionQuery query, params Node[] children)
+    {
+        var root = new Node(50030, frame.bounds, children);
+        var links = new Dictionary<object, Node>(new Identity());
+        Action<Node> add = null;
+        add = n => {
+            n.query = query;
+            links.Add(n.element, n);
+            for (var child = n.first; child != null; child = child.next) add(child);
+        };
+        add(root);
+        var walker = Provider.Make<UIA.IUIAutomationTreeWalker>(call => {
+            var node = links[call.Args[0]];
+            Node result;
+            switch (call.MethodName) {
+                case "GetFirstChildElement": result = node.first; break;
+                case "GetNextSiblingElement": result = node.next; break;
+                case "GetPreviousSiblingElement": result = node.previous; break;
+                case "GetParentElement": result = node.parent; break;
+                default: throw new Exception(call.MethodName);
+            }
+            return result == null ? null : result.element;
+        });
+        var ui = Provider.Make<UIA.IUIAutomation>(call => {
+            switch (call.MethodName) {
+                case "ElementFromHandle": return root.element;
+                case "get_RawViewWalker": return walker;
+                case "CreatePropertyConditionEx":
+                case "CreatePropertyCondition":
+                case "CreateOrCondition":
+                    if (query == null) throw new System.Runtime.InteropServices.COMException();
+                    return query.Condition(call);
+                case "CompareElements":
+                    if (query.rejectButton && links[call.Args[0]].element.CurrentControlType == 50000) return 0;
+                    return Object.ReferenceEquals(call.Args[0], call.Args[1]) ? 1 : 0;
+                default: throw new Exception(call.MethodName);
+            }
+        });
+        return UiProbe.Read(ui, frame, () => true);
+    }
+
+    sealed class Identity : IEqualityComparer<object>
+    {
+        public new bool Equals(object a, object b) { return Object.ReferenceEquals(a, b); }
+        public int GetHashCode(object o) { return System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(o); }
+    }
+
+    static Node Composer()
+    {
+        return new Node(50026, Box(300, 684, 800, 100),
+            new Node(50004, Box(310, 694, 780, 40)), new Node(50000, Box(308, 748, 28, 28)),
+            new Node(50000, Box(336, 748, 90, 28)), new Node(50006, Box(840, 754, 16, 16)),
+            new Node(50000, Box(860, 748, 130, 28)), new Node(50000, Box(1000, 748, 28, 28)),
+            new Node(50000, Box(1060, 748, 28, 28)));
+    }
+
+    static Node SelectedProject()
+    {
+        var b = new Bounds();
+        var title = new Node(50000, b) { current = true };
+        var row = new Node(50026, b, title) { current = true };
+        var threads = new Node(50026, b, new Node(50008, b,
+            new Node(50007, b, new Node(50026, b, row))));
+        var label = new Node(50000, b, new Node(50026, b, new Node(50020, b)));
+        return new Node(50007, b, new Node(50026, b, label), threads);
+    }
+
+    static Node Branch(Bounds box, int count)
+    {
+        var children = new Node[count];
+        for (int i = 0; i < count; i++) children[i] = new Node(50020, new Bounds());
+        return new Node(50026, box, children);
+    }
+
+    static void TargetedSelection()
+    {
+        var box = Box(0, 32, 260, 768);
+        var query = new SelectionQuery();
+        var large = new Node(50026, box, SelectedProject(), Branch(box, 510));
+        var result = ReadTree(Frame(), query, large, Composer());
+        Check(result.anchor.HasValue && result.binding != null && query.searches == 1 && query.filtered == 0,
+            "unique verified row survives a long sidebar");
+        Check(ReadTree(Frame(), query, new Node(50026, box, SelectedProject(), SelectedProject()),
+            Composer()).binding == null, "multiple candidate rows");
+        Check(ReadTree(Frame(), query, new Node(50026, box, new Node(50030, box, SelectedProject())),
+            Composer()).binding == null, "ignore embedded candidate");
+        query.rejectButton = true;
+        foreach (int count in new[] { 460, 470, 472 }) {
+            var side = new Node(50026, box, SelectedProject(), Branch(box, count));
+            result = ReadTree(Frame(), query, side, Composer());
+            Check(result.anchor.HasValue && result.binding != null && query.filtered > 0, "late fallback");
+        }
+        var groups = new Node[470];
+        for (int i = 0; i < groups.Length; i++) groups[i] = new Node(50026, box);
+        var dense = new Node(50026, box, SelectedProject(), new Node(50026, box, groups));
+        var activation = Frame();
+        result = ReadTree(activation, query, dense, Composer());
+        Check(result.anchor.HasValue && result.binding == null, "do not reuse partial selection");
+        int previous = query.searches;
+        Check(ReadTree(activation, query, dense, Composer()).binding != null && query.searches == previous,
+            "recover on the next ordinary scan");
+        Check(ReadTree(activation, query, new Node(50026, box), Composer()).binding == null, "no stale selection");
+        query.failChildren = true;
+        activation = Frame();
+        result = ReadTree(activation, query, dense, Composer());
+        Check(result.anchor.HasValue && result.binding == null && query.searches == previous + 1,
+            "reactivation retries the query and rejects a failed provider");
+        Check(ReadTree(activation, query, dense, Composer()).binding != null, "recover after provider failure");
+    }
+
+    static void ScrollAndSelection()
+    {
+        var gap = Scan(Composer()).anchor;
+        Check(gap.HasValue && gap.Value.left == 434, "fixed composer");
+        var side = Box(0, 32, 260, 768);
+        foreach (int y in new[] { -30810, -34610, -39700, -40500, 48 }) {
+            var history = Branch(Box(316, y, 769, 41297), 510);
+            var result = Scan(new Node(50026, side, SelectedProject()), history, Composer());
+            Check(result != null && gap.Equals(result.anchor) && result.binding != null &&
+                result.binding.GetType().GetProperty("pageVerified") != null, "scroll must retain gap and selection");
+        }
+        var partial = Scan(new Node(50026, side, SelectedProject(), Branch(side, 510)), Composer());
+        Check(gap.Equals(partial.anchor) && partial.binding == null, "partial sidebar must not bind");
+        var deep = SelectedProject();
+        for (int i = 0; i < 43; i++) deep = new Node(50026, side, deep);
+        partial = Scan(Composer(), new Node(50026, side, SelectedProject(), deep));
+        Check(gap.Equals(partial.anchor) && partial.binding == null, "sidebar depth overflow");
+        var ambiguous = Scan(new Node(50026, side, SelectedProject(), SelectedProject()), Composer());
+        Check(gap.Equals(ambiguous.anchor) && ambiguous.binding == null, "two current rows");
+        var shell = Box(-1, -1, 1202, 803);
+        Check(gap.Equals(Scan(new Node(50026, shell, Composer())).anchor), "rounded window wrapper");
+        Check(Scan(Composer(), Branch(shell, 510)) == null, "partial layout cannot establish uniqueness");
+        var shared = Scan(Branch(shell, 270), new Node(50026, side, SelectedProject(), Branch(side, 240)), Composer());
+        Check(gap.Equals(shared.anchor) && shared.binding == null, "layout and selection share one budget");
+        var crowded = Scan(Branch(shell, 476), new Node(50026, side, SelectedProject()), Composer());
+        Check(gap.Equals(crowded.anchor) && crowded.binding == null, "count project lookup in selection budget");
+        Check(!Scan(Composer(), Composer()).anchor.HasValue, "two real composers are ambiguous");
+        var scaled = Box(-2349, 0, 2349, 1819);
+        Check(UiProbe.Classify(50026, true, scaled, Box(-1560, -60000, 1290, 72270), 1.75) ==
+            UiProbe.Part.Ignore, "oversized history on a scaled secondary monitor");
+    }
+
     static void Footer()
     {
         var frame = Box(0, 0, 1200, 800);
@@ -276,6 +541,8 @@ static class LocatorChecks
         Activation();
         CollapsedHeader();
         AuxiliaryPanels();
+        ScrollAndSelection();
+        TargetedSelection();
         Footer();
         RoundedFooter();
         LegacyComposer();

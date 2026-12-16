@@ -73,8 +73,27 @@ Embedded documents are excluded from both sidebar and composer discovery.
 Some side panels remain in the accessibility tree after switching chats and
 can appear flush with the left edge. A tall left-hand sidebar candidate must
 reach the existing composer toolbar baseline before its children are scanned.
-When an automatic gap exists, the selection or collapsed header must share
-its document. Ambiguity and exhausted traversal budgets still fail closed.
+The locator skips scrollable conversation groups extending well beyond
+the window and checks for a unique composer gap before walking sidebar
+rows. Both steps share one traversal budget. An incomplete layout scan
+cannot establish a safe gap. An incomplete sidebar scan leaves automatic
+selection unbound, so the foreground strip can keep its verified position
+without showing a previous chat's metrics. Background following still
+requires a verified selection. When an automatic gap exists, the selection
+or collapsed header must share its document.
+
+With a visible sidebar, the locator first asks Windows for elements marked
+as the current page. A candidate must include exactly one group and its
+own current button, with a verified path through the project and thread
+items to the same sidebar. The locator still checks the project header,
+visible labels and page identity before returning a selection signal.
+
+If a candidate cannot be confirmed, the locator discards it and checks
+the sidebar independently. After a late rejection it filters each level
+to the supported container types. A provider without query support can
+use the ordinary raw tree walk. If a combined scan runs out of budget,
+the next poll can use the ordinary walk alone. A dense sidebar can
+therefore briefly appear unbound. No previous session identity is reused.
 
 When an older conversation has no native indicator, the fallback accepts
 only an unobstructed editor above a single row of five visible buttons.
