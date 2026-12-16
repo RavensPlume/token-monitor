@@ -20,7 +20,7 @@ internal sealed class UiProbe
     int remaining = 500;
     int sidebars, selections, footers;
     Element selected, title, project, selectedDocument;
-    Element document, header;
+    Element document, header, anchorDocument;
     int headers;
     Bounds? anchor;
 
@@ -69,6 +69,31 @@ internal sealed class UiProbe
                 .Replace("-", "").ToLowerInvariant();
     }
 
+    internal enum Part { Ignore, Container, Sidebar, Footer }
+
+    internal static Part Classify(int kind, bool insideDocument, Bounds f, Bounds b, double scale)
+    {
+        // Embedded pages can remain in the accessibility tree even when
+        // another conversation is active. Never search their contents.
+        if (kind == Document && insideDocument) return Part.Ignore;
+        double y = f.bottom - 38 * scale;
+        bool left = Math.Abs((double)b.left - f.left) <= 8 * scale;
+        double x = f.left + 0.58 * (f.right - f.left);
+        bool reachesToolbar = b.top <= y && b.bottom >= y;
+        bool bottom = reachesToolbar && b.left <= x && b.right >= x;
+        if (!left && !bottom) return Part.Ignore;
+        double width = (double)b.right - b.left, height = (double)b.bottom - b.top;
+        if (kind == Group && left && width >= 140 * scale && width < (f.right - f.left) / 2 &&
+            height >= (f.bottom - f.top) * 0.6) {
+            // A parked panel can mimic the left edge and width of a sidebar.
+            // Reject the entire subtree before it spends the selection budget.
+            return reachesToolbar ? Part.Sidebar : Part.Ignore;
+        }
+        if (kind == Group && bottom && height >= 76 * scale &&
+            f.bottom - b.bottom >= 10 * scale && f.bottom - b.bottom <= 22 * scale) return Part.Footer;
+        return Part.Container;
+    }
+
     void Visit(Element e, int depth, bool sidebar, int items, Element owner)
     {
         // Never accept a partially enumerated selection.
@@ -85,6 +110,7 @@ internal sealed class UiProbe
         if (kind != Group && kind != Pane && kind != Document && kind != Window &&
             !(sidebar && (kind == List || kind == Item))) return;
         if (sidebar) {
+            if (kind == Document) return;
             if (kind == Item) items++;
             if (kind == Group && items > 0 && Current(e.CurrentAriaProperties)) {
                 selections++;
@@ -92,22 +118,16 @@ internal sealed class UiProbe
                 return;
             }
         } else {
-            Bounds b = Box(e), f = frame.bounds;
+            Bounds b = Box(e);
+            var part = Classify(kind, owner != null, frame.bounds, b, scale);
+            if (part == Part.Ignore) return;
             if (kind == Document) owner = e;
-            double y = f.bottom - 38 * scale;
-            bool left = Math.Abs((double)b.left - f.left) <= 8 * scale;
-            bool bottom = b.top <= y && b.bottom >= y &&
-                b.left <= f.left + 0.58 * (f.right - f.left) && b.right >= f.left + 0.58 * (f.right - f.left);
-            if (!left && !bottom) return;
-            double width = (double)b.right - b.left, height = (double)b.bottom - b.top;
-            if (kind == Group && left && width >= 140 * scale && width < (f.right - f.left) / 2 &&
-                height >= (f.bottom - f.top) * 0.6) {
+            if (part == Part.Sidebar) {
                 sidebars++;
                 sidebar = true;
-            } else if (kind == Group && bottom && height >= 76 * scale &&
-                f.bottom - b.bottom >= 10 * scale && f.bottom - b.bottom <= 22 * scale) {
+            } else if (part == Part.Footer) {
                 var gap = Footer(e, b);
-                if (gap.HasValue) { anchor = gap; footers++; return; }
+                if (gap.HasValue) { anchor = gap; anchorDocument = owner; footers++; return; }
             }
         }
         for (var c = walker.GetFirstChildElement(e); c != null; c = walker.GetNextSiblingElement(c))
@@ -152,8 +172,17 @@ internal sealed class UiProbe
         return sidebarCount == 1 && selectionCount == 1;
     }
 
+    internal static bool MatchesComposer(int count, object composerDocument, object selectionDocument)
+    {
+        // Manual placement still works when no automatic gap is available.
+        return count == 0 || (count == 1 && composerDocument != null &&
+            Object.ReferenceEquals(composerDocument, selectionDocument));
+    }
+
     object Binding(Func<bool> current)
     {
+        if (!MatchesComposer(footers, anchorDocument, sidebars == 0 ? document : selectedDocument))
+            return null;
         if (sidebars == 0 && headers == 1 && document != null && current()) {
             var button = walker.GetFirstChildElement(header);
             if (!Is(button, Button)) return null;

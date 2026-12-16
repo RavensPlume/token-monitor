@@ -125,6 +125,86 @@ test('temporary group accepts only a verified projectless ID in the matching hom
   assert.equal(resolve(temporary), null);
 });
 
+function desktopProjects(home, { name = '临时会话', projectId = 'folder', ids = [], assignments = {
+  [A]: { projectKind: 'local', projectId }
+}, projects = { [projectId]: { id: projectId, name, rootPaths: ['D:\\work\\' + name] } }, scope = 'global' } = {}) {
+  const { DatabaseSync } = require('node:sqlite');
+  const db = new DatabaseSync(path.join(home, '.codex-global-state.sqlite'));
+  try {
+    db.exec('CREATE TABLE IF NOT EXISTS settings(scope TEXT, key TEXT, value TEXT, PRIMARY KEY(scope,key))');
+    const put = db.prepare('INSERT OR REPLACE INTO settings VALUES(?,?,?)');
+    for (const [key, record] of Object.entries({
+      'thread-project-assignments': assignments, 'local-projects': projects, 'projectless-thread-ids': ids
+    })) put.run(scope, key, JSON.stringify(record));
+  } finally { db.close(); }
+}
+
+const movedScratch = { binding: { ...temporary.binding, pageVerified: true } };
+
+test('a moved paginated session can belong to a real local project called 临时会话', t => {
+  const { home, extra, index, rollout, resolve } = fixture(t);
+  index(indexRow(A, 'Scratch'));
+  const prefix = page({ cwd: 'D:\\old' }) + question('one');
+  rollout(name(A), prefix);
+  const next = rollout(name(A) + '_' + B, page({ cwd: 'D:\\old', history_base: from(A, prefix, 2) }));
+  desktopProjects(home);
+  assert.equal(resolve(movedScratch)?.file, next);
+  assert.equal(resolve(temporary), null, 'the sidebar alone cannot prove a moved project');
+  index(indexRow(B, 'Scratch'), extra);
+  assert.equal(resolve(movedScratch), null, 'the same name in another home remains ambiguous');
+});
+
+test('desktop project evidence overrides stale JSON and never borrows another scope or home', t => {
+  const { home, extra, index, rollout, resolve } = fixture(t);
+  index(indexRow(A, 'Scratch'));
+  index('', extra);
+  rollout(name(A), meta(A, scratchDir));
+  projectless(home, [A]);
+  desktopProjects(extra);
+  desktopProjects(home, { scope: 'other' });
+  assert.equal(resolve(movedScratch), null);
+  desktopProjects(home, { ids: [A], assignments: {}, projects: {} });
+  assert.equal(resolve(temporary)?.nativeSessionId, A);
+  desktopProjects(home, { name: 'Different' });
+  assert.equal(resolve(movedScratch), null);
+  desktopProjects(home, { ids: [A] });
+  assert.equal(resolve(movedScratch), null, 'conflicting virtual and physical assignment');
+});
+
+test('a changed, remote or incomplete assignment cannot be bypassed by a verified title', t => {
+  const { home, index, rollout, resolve } = fixture(t);
+  index(indexRow(A, 'Scratch'));
+  rollout(name(A), meta(A, scratchDir));
+  const moved = { binding: { ...signal('Scratch', 'new folder').binding, pageVerified: true } };
+  desktopProjects(home, { name: 'new folder' });
+  assert.equal(resolve(moved)?.nativeSessionId, A);
+  desktopProjects(home, { name: 'other' });
+  assert.equal(resolve(moved), null);
+  desktopProjects(home, { name: 'new folder', assignments: { [A]: { projectKind: 'remote', projectId: 'folder' } } });
+  assert.equal(resolve(moved), null);
+  desktopProjects(home, { projects: {} });
+  assert.equal(resolve(moved), null);
+  desktopProjects(home, { projects: { folder: { id: 'wrong', name: 'new folder', rootPaths: ['D:\\real'] } } });
+  assert.equal(resolve(moved), null);
+});
+
+test('malformed desktop records or two projects with the same displayed name cannot establish a move', t => {
+  const { home, index, rollout, resolve } = fixture(t);
+  index(indexRow(A, 'Scratch'));
+  rollout(name(A), meta(A, scratchDir));
+  desktopProjects(home, { assignments: null, ids: [A] });
+  assert.equal(resolve(movedScratch), null);
+  desktopProjects(home, { ids: null });
+  assert.equal(resolve(movedScratch), null);
+  desktopProjects(home, { projects: {
+    folder: { id: 'folder', name: '临时会话', rootPaths: ['D:\\first'] },
+    another: { id: 'another', name: '临时会话', rootPaths: ['D:\\second'] }
+  } });
+  assert.equal(resolve(movedScratch), null);
+  desktopProjects(home);
+  assert.equal(resolve(movedScratch)?.nativeSessionId, A);
+});
+
 test('temporary and physical groups sharing a name cannot select a duplicate title', t => {
   const { resolve, index, rollout, extra } = fixture(t);
   index(indexRow(A, 'Scratch'));

@@ -5,6 +5,7 @@ const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { selectCurrentRollout } = require('./currentRollout');
+const { openDb, resolveSqlite } = require('../../shared/sqliteReadOnly');
 const { sameWorkspace } = require('./worktree');
 const { pageProof } = require('./sessionCost');
 const { transcriptSource, read } = require('./transcriptIO');
@@ -150,8 +151,7 @@ function indexedIds(file, titleHash, version) {
   return ids;
 }
 
-// The virtual sidebar group has no folder name. Check membership in the
-// same Codex home, without retaining the desktop's other state.
+// Legacy desktop builds stored virtual membership in JSON.
 /** @param {Discovery} snapshot @param {string} index @param {string} id */
 function projectless(snapshot, index, id) {
   const file = path.join(path.dirname(index), '.codex-global-state.json');
@@ -160,6 +160,57 @@ function projectless(snapshot, index, id) {
   snapshot.stamps.push([file, version, false]);
   const ids = JSON.parse(readMetadata(file, version))?.['projectless-thread-ids'];
   return Array.isArray(ids) && ids.includes(id);
+}
+
+// A real project can have the same label as the virtual group. Use only the
+// selected thread's own home and a single snapshot of its global settings.
+// No database value becomes a path to open. Recheck file stamps before use.
+/** @param {Discovery} snapshot @param {string} index @param {string} id
+ * @param {string} projectHash @param {boolean} pageVerified */
+function matchesMovedProject(snapshot, index, id, projectHash, pageVerified) {
+  const virtual = projectHash === PROJECTLESS_GROUP;
+  if (!virtual && !pageVerified) return false;
+  const file = path.join(path.dirname(index), '.codex-global-state.sqlite');
+  const version = stamp(file, false);
+  snapshot.stamps.push([file, version, false]);
+  if (!version) return virtual ? projectless(snapshot, index, id) : pageVerified;
+  const sqlite = resolveSqlite({});
+  if (!sqlite || path.relative(file, fs.realpathSync.native(file))) return false;
+  for (const suffix of ['-wal', '-journal']) {
+    snapshot.stamps.push([file + suffix, stamp(file + suffix, false), false]);
+  }
+  stamp(file + '-shm', false);
+  const db = openDb(file, sqlite);
+  try {
+    const rows = db.prepare(`SELECT key,
+      CASE WHEN length(CAST(value AS BLOB)) <= ? THEN value END AS value
+      FROM settings WHERE scope = 'global'
+      AND key IN ('thread-project-assignments', 'local-projects', 'projectless-thread-ids') LIMIT 4`)
+      .all(MAX_METADATA_BYTES);
+    /** @type {Map<string, any>} */
+    const values = new Map();
+    for (const row of rows) {
+      if (typeof row.key !== 'string' || typeof row.value !== 'string' || values.has(row.key)) return false;
+      values.set(row.key, JSON.parse(row.value));
+    }
+    const ungrouped = values.has('projectless-thread-ids') ? values.get('projectless-thread-ids') : [];
+    const assignments = values.has('thread-project-assignments') ? values.get('thread-project-assignments') : {};
+    if (!Array.isArray(ungrouped) || !assignments || typeof assignments !== 'object' || Array.isArray(assignments)) return false;
+    if (ungrouped.includes(id)) return virtual && !Object.hasOwn(assignments, id);
+    if (!Object.hasOwn(assignments, id)) return !virtual && pageVerified;
+    const assigned = assignments[id];
+    const key = assigned?.projectId;
+    const projects = values.get('local-projects');
+    if (!pageVerified || assigned?.projectKind !== 'local' || typeof key !== 'string' || !key ||
+        !projects || typeof projects !== 'object' || Array.isArray(projects) || !Object.hasOwn(projects, key)) return false;
+    const project = projects[key];
+    if (project?.id !== key || digest(project.name) !== projectHash) return false;
+    if (Object.keys(projects).some(other =>
+      other !== key && digest(projects[other]?.name) === projectHash)) return false;
+    return Array.isArray(project.rootPaths) && project.rootPaths.length > 0 &&
+      project.rootPaths.every((/** @type {unknown} */ root) =>
+        typeof root === 'string' && !root.includes('\0') && path.win32.isAbsolute(root));
+  } finally { db.close(); }
 }
 
 /**
@@ -487,11 +538,8 @@ function verify(snapshot, target) {
       if (!sessionId.includes(id) || typeof cwd !== 'string' || !path.win32.isAbsolute(cwd)) return null;
       if (child && pages.length === 1) continue;
       if (!target.id && target.projectHash !== null && digest(path.win32.basename(cwd)) !== target.projectHash) {
-        if (target.projectHash === PROJECTLESS_GROUP) {
-          if (!projectless(snapshot, index, id)) continue;
-        } else if (!target.pageVerified || snapshot.groups.length !== 1 || ids.size !== 1) {
-          continue;
-        }
+        if (snapshot.groups.length !== 1 || ids.size !== 1 ||
+            !matchesMovedProject(snapshot, index, id, target.projectHash, target.pageVerified === true)) continue;
       }
       const candidate = autoSession(pages, forkPages, evidence);
       if (!candidate) throw new Error('History not verified');

@@ -108,6 +108,38 @@ static class LocatorChecks
             reads == 0, "lost focus before header");
     }
 
+    static void AuxiliaryPanels()
+    {
+        const int Group = 50026, Document = 50030;
+        var frame = Box(-2349, 0, 2349, 1819);
+        const double scale = 1.75;
+        Check(UiProbe.Classify(Document, false, frame, frame, scale) == UiProbe.Part.Container,
+            "top-level desktop document");
+        Check(UiProbe.Classify(Group, true, frame, Box(-2349, 62, 579, 1758), scale) == UiProbe.Part.Sidebar,
+            "project sidebar reaches the composer baseline");
+        Check(UiProbe.Classify(Group, true, frame, Box(-1560, 1621, 1290, 172), scale) == UiProbe.Part.Footer,
+            "composer stays eligible with a sidebar");
+        Check(UiProbe.Classify(Group, true, frame, Box(-2349, 0, 794, 1591), scale) == UiProbe.Part.Ignore,
+            "detached left panel ending above the composer must not claim the sidebar");
+        Check(UiProbe.Classify(Document, true, frame, Box(-2349, 0, 2240, 1260), scale) == UiProbe.Part.Ignore,
+            "embedded browser document must not contribute another selection");
+        Check(UiProbe.Classify(Document, true, frame, frame, scale) == UiProbe.Part.Ignore,
+            "even a maximized nested document cannot supply a second toolbar");
+        Check(UiProbe.Classify(Group, true, frame, Box(-2349, 0, 960, 95), scale) == UiProbe.Part.Container,
+            "short left header wrapper remains traversable when the sidebar is collapsed");
+        var small = Box(0, 0, 1000, 750);
+        Check(UiProbe.Classify(Group, true, small, Box(0, 32, 260, 690), 1) == UiProbe.Part.Sidebar,
+            "sidebar can end slightly above the window edge");
+        Check(UiProbe.Classify(Group, true, small, Box(0, 32, 260, 560), 1) == UiProbe.Part.Ignore,
+            "auxiliary panel at 100 percent scaling");
+        object app = new object(), other = new object();
+        Check(UiProbe.MatchesComposer(1, app, app), "same document");
+        Check(!UiProbe.MatchesComposer(1, app, other), "reject cross-document binding");
+        Check(!UiProbe.MatchesComposer(1, null, null), "unknown owner");
+        Check(!UiProbe.MatchesComposer(2, app, app), "competing composers");
+        Check(UiProbe.MatchesComposer(0, null, app), "manual positioning without an anchor");
+    }
+
     static void Footer()
     {
         var frame = Box(0, 0, 1200, 800);
@@ -243,6 +275,7 @@ static class LocatorChecks
         Windows();
         Activation();
         CollapsedHeader();
+        AuxiliaryPanels();
         Footer();
         RoundedFooter();
         LegacyComposer();

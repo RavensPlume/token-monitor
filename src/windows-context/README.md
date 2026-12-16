@@ -28,12 +28,15 @@ to another project may retain its original working directory. If the
 selected row and its containing document independently confirm a stable
 title, the helper sends `pageVerified: true`. A folder mismatch then requires
 exactly one matching ID across all local indexes, verified against its
-rollout metadata. The Simplified
-Chinese group `临时会话` also requires a unique title across all configured
-indexes, since a physical folder could have the same label. Only for this
-group, if the folder differs, the worker checks the verified thread ID in
-`projectless-thread-ids` from the same Codex home's `.codex-global-state.json`.
-Missing or unreadable membership leaves that chat unbound. Without a
+rollout metadata. With a different folder, the worker also checks the same
+Codex home's `.codex-global-state.sqlite` read-only. Only the global project
+assignments, local projects and projectless membership participate. A moved
+local project, including a real project named `临时会话`, requires a verified
+page, matching project ID and unique display name. Conflicting assignments
+and unsupported project kinds leave the chat unbound. Paths in desktop
+settings are never opened. A virtual `临时会话` entry needs membership in
+`projectless-thread-ids`. The legacy JSON file supplies that list only when
+the SQLite file is absent. Without a
 sidebar, require a stable match between the document title and the leading
 button of a single visible conversation toolbar. The title must be unique
 across all configured local indexes. A missing project digest without the
@@ -65,6 +68,13 @@ label, a renamed project, a changed composer or a slow provider can prevent
 automatic binding or placement. Each missing field is independent. Use
 explicit manual choices for unavailable data. A window ID alone identifies
 no particular chat.
+
+Embedded documents are excluded from both sidebar and composer discovery.
+Some side panels remain in the accessibility tree after switching chats and
+can appear flush with the left edge. A tall left-hand sidebar candidate must
+reach the existing composer toolbar baseline before its children are scanned.
+When an automatic gap exists, the selection or collapsed header must share
+its document. Ambiguity and exhausted traversal budgets still fail closed.
 
 When an older conversation has no native indicator, the fallback accepts
 only an unobstructed editor above a single row of five visible buttons.
