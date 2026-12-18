@@ -238,7 +238,7 @@ static class LocatorChecks
             if ((UIA.TreeScope)args[0] == UIA.TreeScope.TreeScope_Children) {
                 filtered++;
                 if (failChildren) throw new System.Runtime.InteropServices.COMException();
-                Check(types.SetEquals(new[] { 50026, 50033, 50032, 50008, 50007 }), "walkable containers");
+                Check(types.SetEquals(new[] { 50026, 50033, 50032, 50008, 50007, 50000 }), "containers and candidate buttons");
                 for (var c = n.first; c != null; c = c.next)
                     if (types.Contains(c.element.CurrentControlType)) hits.Add(c.element);
             } else {
@@ -375,6 +375,49 @@ static class LocatorChecks
         Check(result.anchor.HasValue && result.binding == null && query.searches == previous + 1,
             "reactivation retries the query and rejects a failed provider");
         Check(ReadTree(activation, query, dense, Composer()).binding != null, "recover after provider failure");
+    }
+
+    static Node ButtonProject(string text = "Conversation", bool off = false, bool missingHeader = false)
+    {
+        var b = new Bounds();
+        var button = new Node(50000, b) { current = true, name = text, offscreen = off };
+        var row = new Node(50026, b, button) { offscreen = off };
+        var threads = new Node(50026, b, new Node(50008, b, new Node(50007, b, row)));
+        var name = new Node(50020, b) { offscreen = off };
+        var header = new Node(50026, b, new Node(50000, b, new Node(50026, b, name), new Node(50000, b)));
+        var wrapper = missingHeader ? new Node(50026, b, threads) : new Node(50026, b, header, threads);
+        return new Node(50007, b, wrapper);
+    }
+
+    static void ButtonSelection()
+    {
+        var box = Box(0, 32, 260, 768);
+        var legacy = Scan(new Node(50026, box, SelectedProject()), Composer()).binding;
+        foreach (var query in new SelectionQuery[] { new SelectionQuery(), null, new SelectionQuery { rejectButton = true } }) {
+            Func<Node, object> read = project => ReadTree(Frame(), query, new Node(50026, box, project), Composer()).binding;
+            Check(legacy.Equals(read(ButtonProject())), "button-only selection matches legacy identity");
+            Check(legacy.Equals(read(ButtonProject(off: true))), "button-only selection after scrolling");
+            Check(read(ButtonProject("Old page")) == null, "button requires a matching document");
+            Check(read(ButtonProject(missingHeader: true)) == null, "no guessing a neighboring project");
+            Check(read(new Node(50030, box, ButtonProject())) == null, "button in embedded document");
+            var both = new Node(50026, box, ButtonProject(), ButtonProject());
+            Check(ReadTree(Frame(), query, both, Composer()).binding == null, "duplicate current buttons");
+        }
+        var large = new Node(50026, box, ButtonProject(), Branch(box, 510));
+        Check(legacy.Equals(ReadTree(Frame(), new SelectionQuery(), large, Composer()).binding), "fast button query");
+        var side = new Node(50026, box, ButtonProject());
+        Check(ReadTree(Frame(), new SelectionQuery { documentOff = true }, side, Composer()).binding == null,
+            "hidden document cannot verify button");
+    }
+
+    static void MixedSelections()
+    {
+        var box = Box(0, 32, 260, 768);
+        foreach (var query in new SelectionQuery[] { new SelectionQuery(), null, new SelectionQuery { rejectButton = true } }) {
+            var mixed = new Node(50026, box, SelectedProject(), ButtonProject());
+            var result = ReadTree(Frame(), query, mixed, Composer());
+            Check(result.anchor.HasValue && result.binding == null, "conflicting current button and legacy selection");
+        }
     }
 
     static void ScrolledProjectLabel()
@@ -578,6 +621,8 @@ static class LocatorChecks
         AuxiliaryPanels();
         ScrollAndSelection();
         TargetedSelection();
+        ButtonSelection();
+        MixedSelections();
         ScrolledProjectLabel();
         Footer();
         RoundedFooter();

@@ -83,9 +83,13 @@ requires a verified selection. When an automatic gap exists, the selection
 or collapsed header must share its document.
 
 With a visible sidebar, the locator first asks Windows for elements marked
-as the current page. A candidate must include exactly one group and its
-own current button, with a verified path through the project and thread
-items to the same sidebar. If the project heading scrolls out of view,
+as the current page. Older layouts mark a group and its own button.
+Newer layouts mark just the thread button and wrap the project header
+and list together. Both require a unique selection and the expected
+project and thread hierarchy within the same sidebar. A button alone
+also requires two matching reads of its labels and the visible page title.
+
+If the project heading scrolls out of view,
 the thread can remain bound even when its title scrolls away too. The
 current row and its button must still be available in the accessibility
 tree. Two reads must confirm stable labels and a matching title in the
@@ -95,7 +99,7 @@ visible project heading is still rejected.
 
 If a candidate cannot be confirmed, the locator discards it and checks
 the sidebar independently. After a late rejection it filters each level
-to the supported container types. A provider without query support can
+to the supported containers and candidate buttons. A provider without query support can
 use the ordinary raw tree walk. If a combined scan runs out of budget,
 the next poll can use the ordinary walk alone. A dense sidebar can
 therefore briefly appear unbound. No previous session identity is reused.

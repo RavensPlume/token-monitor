@@ -27,6 +27,7 @@ internal sealed class UiProbe
     int remaining = 500;
     int sidebars, selections, footers;
     Element sidebar, sidebarDocument, selected, title, project;
+    bool buttonOnly;
     int sidebarDepth;
     Element document, header, anchorDocument;
     int headers, headerDepth;
@@ -159,16 +160,23 @@ internal sealed class UiProbe
         var condition = ui.CreatePropertyConditionEx(AriaPropertiesProperty, "current=page",
             PropertyConditionFlags.PropertyConditionFlags_MatchSubstring);
         var hits = sidebar.FindAll(TreeScope.TreeScope_Descendants, condition);
-        if (hits == null || hits.Length != 2) return false;
+        int count = hits == null ? 0 : hits.Length;
+        if (count != 1 && count != 2) return false;
         Element row = null, button = null;
-        for (int i = 0; i < 2; i++) {
+        for (int i = 0; i < count; i++) {
             Spend(sidebarDepth + 1);
             var hit = hits.GetElement(i);
             if (hit == null || !Current(hit.CurrentAriaProperties)) return false;
             if (Is(hit, Group)) row = hit;
             else if (Is(hit, Button)) button = hit;
         }
-        if (row == null || button == null) return false;
+        if (button == null) return false;
+        if (count == 1) {
+            Spend(sidebarDepth + 1);
+            row = walker.GetParentElement(button);
+            if (!Is(row, Group) || Current(row.CurrentAriaProperties)) return false;
+        }
+        if (row == null) return false;
 
         // A descendant query can include embedded pages. Prove the same
         // raw ancestry and project/thread nesting required by VisitRows.
@@ -184,7 +192,7 @@ internal sealed class UiProbe
             if (kind == Item) items++;
         }
         if (items != 2) return false;
-        InspectRow(row, depth);
+        InspectRow(row, depth, count == 1);
         if (selected == null || ui.CompareElements(title, button) == 0) return false;
         selections = 1;
         return true;
@@ -198,7 +206,8 @@ internal sealed class UiProbe
     IUIAutomationCondition ContainerTypes()
     {
         IUIAutomationCondition types = null;
-        foreach (int kind in new[] { Group, Pane, Window, List, Item }) {
+        // A current button is also a candidate, but never a container.
+        foreach (int kind in new[] { Group, Pane, Window, List, Item, Button }) {
             var part = ui.CreatePropertyCondition(ControlTypeProperty, kind);
             types = types == null ? part : ui.CreateOrCondition(types, part);
         }
@@ -222,6 +231,7 @@ internal sealed class UiProbe
                 walkOnly = frame;
             }
             selected = title = project = null;
+            buttonOnly = false;
             selections = 0;
             var filter = remaining < before && walkOnly == null ? ContainerTypes() : null;
             VisitRows(sidebar, sidebarDepth, 0, filter);
@@ -252,6 +262,13 @@ internal sealed class UiProbe
         foreach (var c in RowChildren(parent, filter)) {
             Spend(depth + 1);
             int kind = c.CurrentControlType;
+            // Legacy marked groups are handled below without descending
+            // into them. A button encountered here has no marked parent.
+            if (kind == Button && items == 2 && Current(c.CurrentAriaProperties)) {
+                selections++;
+                if (Is(parent, Group)) InspectRow(parent, depth, true);
+                continue;
+            }
             if (!RowContainer(kind)) continue;
             if (kind == Group && items > 0 && Current(c.CurrentAriaProperties)) {
                 selections++;
@@ -264,7 +281,7 @@ internal sealed class UiProbe
 
     static bool Is(Element e, int kind) { return e != null && e.CurrentControlType == kind; }
 
-    void InspectRow(Element row, int depth)
+    void InspectRow(Element row, int depth, bool single = false)
     {
         Element button = null;
         for (var c = walker.GetFirstChildElement(row); c != null; c = walker.GetNextSiblingElement(c)) {
@@ -275,10 +292,20 @@ internal sealed class UiProbe
         }
         if (!Is(button, Button) || !Current(button.CurrentAriaProperties)) return;
         var parent = row;
-        foreach (int type in new[] { Group, Item, List, Group }) {
+        // The button-only layout has one fewer group inside the thread
+        // item and wraps the header and thread list together instead.
+        var path = single ? new[] { Item, List, Group } : new[] { Group, Item, List, Group };
+        foreach (int type in path) {
             Spend(--depth);
             parent = walker.GetParentElement(parent);
             if (!Is(parent, type)) return;
+        }
+        if (single) {
+            Spend(depth - 1);
+            var wrapper = walker.GetParentElement(parent);
+            if (!Is(wrapper, Group)) return;
+            Spend(depth - 2);
+            if (!Is(walker.GetParentElement(wrapper), Item)) return;
         }
         // A nested thread list and the project header are adjacent siblings
         // inside the same project item. Never infer association by proximity.
@@ -295,6 +322,7 @@ internal sealed class UiProbe
         var name = walker.GetFirstChildElement(group);
         if (!Is(name, Text)) return;
         selected = row;
+        buttonOnly = single;
         title = button;
         project = name;
     }
@@ -331,18 +359,19 @@ internal sealed class UiProbe
         if (!Unique(sidebars, selections) || selected == null) return null;
         // Scrolling can take the entire project out of view. Require the
         // live document and both labels to agree twice in that case.
-        bool requirePage = project.CurrentIsOffscreen != 0;
+        bool projectOff = project.CurrentIsOffscreen != 0;
         bool titleOff = title.CurrentIsOffscreen != 0;
-        if (titleOff && !requirePage) return null;
-        if (requirePage && (sidebarDocument == null || (!titleOff && selected.CurrentIsOffscreen != 0))) return null;
-        var signal = ReadLabels(() => Current(selected.CurrentAriaProperties) &&
+        if (titleOff && !projectOff) return null;
+        if (projectOff && !titleOff && selected.CurrentIsOffscreen != 0) return null;
+        // A lone marker always needs an independent, visible page match.
+        var signal = ReadLabels(() => Current(selected.CurrentAriaProperties) == !buttonOnly &&
             Current(title.CurrentAriaProperties) && current(),
             () => title.CurrentName, () => project.CurrentName,
             () => sidebarDocument != null && sidebarDocument.CurrentIsOffscreen == 0 ?
-                sidebarDocument.CurrentName : null, requirePage);
+                sidebarDocument.CurrentName : null, buttonOnly || projectOff);
         if (signal == null || (title.CurrentIsOffscreen != 0) != titleOff) return null;
-        if ((project.CurrentIsOffscreen != 0) != requirePage) return null;
-        if (requirePage && !titleOff && selected.CurrentIsOffscreen != 0) return null;
+        if ((project.CurrentIsOffscreen != 0) != projectOff) return null;
+        if (projectOff && !titleOff && selected.CurrentIsOffscreen != 0) return null;
         return signal;
     }
 
